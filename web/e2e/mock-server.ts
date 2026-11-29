@@ -7,6 +7,12 @@ import type { ComingSoonCard, HomeRow, ItemCard, NotificationDto } from '../src/
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '..', 'dist');
+const fixtures = join(here, '..', '..', 'docs', 'contract-fixtures');
+/** Real server responses (docs/contract-fixtures) used as the templates for the watch-party routes. */
+const fixture = <T>(name: string): T => JSON.parse(readFileSync(join(fixtures, name), 'utf8')) as T;
+export const FIX_ME = fixture<Record<string, unknown>>('together-me.json');
+export const FIX_STATE = fixture<{ seq: number; leaderName: string; state: Record<string, unknown> }>('together-state.json');
+export const FIX_HOME = fixture<{ serverName: string; accentColor: string; rows: HomeRow[] }>('together-home.json');
 
 /** Item ids on the wire are Jellyfin Guids (32 hex digits); tests refer to items by a short key. */
 export const G = (key: string): string => {
@@ -58,6 +64,8 @@ export interface Call {
   body?: unknown;
   auth: string | undefined;
   user: string | undefined;
+  /** Query string (Together/State long-polls). */
+  query?: string;
 }
 
 export const GUID_RE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
@@ -119,6 +127,22 @@ export class Mock {
   /** jellyfin-web shows its own OSD audio button (it sees 2+ tracks). */
   nativeAudioButton = false;
 
+  // ---- watch party (one server shared by every browser context) ----
+  /** An older server without the Together routes: every one answers 404. */
+  togetherMissing = false;
+  /** The SyncPlay group: member tokens, leader (the creator) first. null = nobody is in a group. */
+  party: { groupId: string; name: string; members: string[] } | null = null;
+  partySeq = 0;
+  partyState: Record<string, unknown> | null = null;
+  /** ok = real SSE; fail = 500; close = 200 then ends at once; silent = 200 and never a byte (a buffering proxy). */
+  streamMode: 'ok' | 'fail' | 'close' | 'silent' = 'ok';
+  keepaliveMs = 15000;
+  /** jellyfin-web's header SyncPlay button: ok, hidden (`.hide`: SyncPlay off for this user) or missing (other layout). */
+  syncButton: 'ok' | 'hidden' | 'missing' = 'ok';
+  /** Open event streams (for assertions). */
+  streamsOpen = 0;
+  private waiters = new Set<() => void>();
+
   reset(): void {
     this.calls = [];
     this.images = [];
@@ -144,6 +168,14 @@ export class Mock {
     this.audioIndex = null;
     this.nativeAudioButton = false;
     this.coreCalls = [];
+    this.togetherMissing = false;
+    this.syncButton = 'ok';
+    this.party = null;
+    this.partySeq = 0;
+    this.partyState = null;
+    this.streamMode = 'ok';
+    this.keepaliveMs = 15000;
+    this.wake();
     this.ratings.clear();
     this.list.clear();
     this.votes.clear();
@@ -175,6 +207,139 @@ export class Mock {
       rows.push({ id: 'extra' + n, title: `Extra row ${n}`, type: 'genre', items: [v('a1'), v('a2'), v('s1'), v('a3'), v('s2')] });
     }
     return { serverName: 'MowFlix', accentColor: this.accent, rows };
+  }
+
+  /** Puts these tokens in one SyncPlay group (leader first). */
+  joinParty(o: PartyOpts = {}): void {
+    this.party = { groupId: o.groupId ?? '67000000000000000000000000000001', name: o.name ?? 'Movie night', members: o.members ?? ['tok', 'tok2'] };
+    this.partySeq = 0;
+    this.partyState = null;
+    this.wake();
+  }
+  endParty(): void {
+    this.party = null;
+    this.wake();
+  }
+  /** Wakes every long-poll and stream so they re-check (a new state, a member left, the party ended). */
+  wake(): void {
+    const w = [...this.waiters];
+    this.waiters.clear();
+    w.forEach((f) => f());
+  }
+  private snapshot() {
+    const leader = this.party ? USERS[this.party.members[0]] : undefined;
+    return { seq: this.partySeq, leaderName: leader ? leader.name : FIX_STATE.leaderName, state: this.partyState };
+  }
+  private inParty(tok: string): boolean {
+    return !!this.party && this.party.members.includes(tok);
+  }
+  private waitChange(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(done);
+    });
+  }
+
+  /** docs/api-contract.md "Watch party"; shapes from docs/contract-fixtures/together-*.json. */
+  private async together(req: IncomingMessage, res: ServerResponse, route: string, url: URL, tok: string, body: unknown): Promise<void> {
+    if (this.togetherMissing) return this.message(res, 404, 'Not found');
+    const key = `${req.method} ${route}`;
+    if (key === 'GET Together/Me') {
+      if (!this.inParty(tok)) return this.json(res, 200, { ...FIX_ME, inParty: false, groupId: null, groupName: null, leaderName: null, isLeader: false, members: [] });
+      const p = this.party!;
+      return this.json(res, 200, {
+        ...FIX_ME,
+        inParty: true,
+        groupId: p.groupId,
+        groupName: p.name,
+        leaderName: USERS[p.members[0]].name,
+        isLeader: p.members[0] === tok,
+        members: p.members.map((m) => USERS[m].name),
+      });
+    }
+    if (!this.inParty(tok)) return this.message(res, 409, "You're not in a watch party right now. Join one with Jellyfin's SyncPlay first.");
+    const isLeader = this.party!.members[0] === tok;
+    switch (key) {
+      case 'POST Together/State': {
+        if (!isLeader) return this.message(res, 403, `Only ${USERS[this.party!.members[0]].name} can steer this watch party.`);
+        const st = (body as { state?: unknown } | undefined)?.state;
+        if (!st || typeof st !== 'object' || Array.isArray(st) || Buffer.byteLength(JSON.stringify(st)) > 8192) {
+          return this.message(res, 400, 'That screen update was not valid. Send { "state": { ... } } of at most 8 KB.');
+        }
+        this.partyState = st as Record<string, unknown>;
+        this.partySeq++;
+        this.wake();
+        return this.json(res, 200, { seq: this.partySeq });
+      }
+      case 'GET Together/State': {
+        const since = Number(url.searchParams.get('since') || 0);
+        const wait = Math.max(0, Math.min(25, Number(url.searchParams.get('wait') ?? 25)));
+        const deadline = Date.now() + wait * 1000;
+        let gone = false;
+        req.on('close', () => (gone = true));
+        for (;;) {
+          if (!this.inParty(tok)) return this.noContent(res);
+          if (this.partySeq > since) return this.json(res, 200, this.snapshot());
+          const left = deadline - Date.now();
+          if (left <= 0 || gone) return this.noContent(res);
+          await this.waitChange(left);
+        }
+      }
+      case 'GET Together/Stream':
+        return this.stream(req, res, tok);
+      case 'GET Together/Home':
+        return this.json(res, 200, isLeader ? leaderHome() : FIX_HOME);
+      default:
+        return this.message(res, 404, 'Not found');
+    }
+  }
+
+  private async stream(req: IncomingMessage, res: ServerResponse, tok: string): Promise<void> {
+    if (this.streamMode === 'fail') return this.problem(res, 500);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
+    if (this.streamMode === 'close') return void res.end();
+    let gone = false;
+    this.streamsOpen++;
+    req.on('close', () => {
+      if (!gone) this.streamsOpen--;
+      gone = true;
+      this.wake();
+    });
+    if (this.streamMode === 'silent') return; // headers only, like a proxy that buffers the body: never a byte
+    // Like the real server: one `state` event per change, the first one being the current snapshot, `: keepalive` every 15 s.
+    // Each event is written in two chunks so the client's parser must handle a block split across reads.
+    const send = async (text: string) => {
+      const cut = Math.floor(text.length / 2);
+      res.write(text.slice(0, cut));
+      await new Promise((r) => setTimeout(r, 5));
+      if (!gone) res.write(text.slice(cut));
+    };
+    let seq = this.partySeq;
+    await send('event: state\ndata: ' + JSON.stringify(this.snapshot()) + '\n\n');
+    let lastWrite = Date.now();
+    while (!gone) {
+      await this.waitChange(Math.max(1, this.keepaliveMs - (Date.now() - lastWrite)));
+      if (gone) break;
+      if (!this.inParty(tok) || this.streamMode !== 'ok') {
+        gone = true;
+        this.streamsOpen--;
+        res.end();
+        return;
+      }
+      if (this.partySeq !== seq) {
+        seq = this.partySeq;
+        await send('event: state\ndata: ' + JSON.stringify(this.snapshot()) + '\n\n');
+        lastWrite = Date.now();
+      } else if (Date.now() - lastWrite >= this.keepaliveMs) {
+        res.write(': keepalive\n\n');
+        lastWrite = Date.now();
+      }
+    }
   }
 
   async start(): Promise<void> {
@@ -224,7 +389,7 @@ export class Mock {
     }
     if (p === '/' || p === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang, audio: this.audioStreams, nativeAudio: this.nativeAudioButton }));
+      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang, audio: this.audioStreams, nativeAudio: this.nativeAudioButton, syncButton: this.syncButton }));
       return;
     }
     if (p === '/fullui.js' || p === '/fullui.css') {
@@ -291,8 +456,16 @@ export class Mock {
     const auth = req.headers['authorization'] as string | undefined;
     const tokMatch = /^MediaBrowser Token="([^"]*)"$/.exec(auth || '');
     const user = tokMatch ? USERS[tokMatch[1]] : undefined;
-    this.calls.push({ method: req.method || 'GET', path: route + (route === 'Search' ? '?q=' + (url.searchParams.get('q') || '') : ''), body, auth, user: user?.id });
+    this.calls.push({
+      method: req.method || 'GET',
+      path: route + (route === 'Search' ? '?q=' + (url.searchParams.get('q') || '') : ''),
+      body,
+      auth,
+      user: user?.id,
+      query: url.search,
+    });
     if (!user) return this.problem(res, 401);
+    if (route.startsWith('Together/')) return this.together(req, res, route, url, tokMatch![1], body);
 
     const b = (body || {}) as Record<string, unknown>;
     const needGuid = (v: unknown): boolean => {
@@ -305,6 +478,8 @@ export class Mock {
         return this.json(res, 200, { serverName: 'MowFlix', accentColor: this.accent, tmdbConfigured: true, ollamaEnabled: this.ollamaEnabled, ...this.statusExtra });
       case 'GET Home':
         if (this.failHome) return this.problem(res, this.homeStatus);
+        // in a watch party the leader's own Home is the contract fixture's (followers mirror it through Together/Home)
+        if (this.party && this.party.members[0] === tokMatch![1]) return this.json(res, 200, leaderHome());
         return this.json(res, 200, this.home(user.name));
       case 'POST Rate':
         if (!needGuid(b.itemId)) return;
@@ -350,7 +525,31 @@ export class Mock {
   }
 }
 
+export interface PartyOpts {
+  /** Member tokens, leader first. */
+  members?: string[];
+  groupId?: string;
+  name?: string;
+}
+
+// ---- watch party helpers ---------------------------------------------------------------------
+/** The leader's own Home: the fixture with every placeholder slot filled by a title only the leader can see. */
+export function leaderHome(): { serverName: string; accentColor: string; rows: HomeRow[] } {
+  return {
+    ...FIX_HOME,
+    rows: FIX_HOME.rows.map((r, ri) => ({
+      ...r,
+      items: r.items.map((i, ii) =>
+        i.placeholder
+          ? { ...i, id: G('hid' + ri + '-' + ii), name: `Leader-only ${ri}-${ii}`, placeholder: false, hasBackdrop: true, genres: ['Drama'], badges: [] }
+          : i,
+      ),
+    })),
+  };
+}
+
 interface PageOpts {
+  syncButton: 'ok' | 'hidden' | 'missing';
   lang: string;
   base: string;
   token: string | null;
@@ -365,7 +564,11 @@ function page(o: PageOpts): string {
   return `<!doctype html><html lang="${o.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jellyfin (mock)</title><link rel="stylesheet" href="${o.base}/fullui.css"></head>
 <body style="margin:0;background:#101010;color:#ddd;font-family:sans-serif">
-<div class="skinHeader" id="nativeHeader" style="padding:10px;background:#202020">Native header <a href="#/home">home</a> <a href="#/dashboard">dashboard</a></div>
+<div class="skinHeader" id="nativeHeader" style="padding:10px;background:#202020;position:relative">Native header <a href="#/home">home</a> <a href="#/dashboard">dashboard</a>${
+    o.syncButton === 'missing'
+      ? ''
+      : `<button is="paper-icon-button-light" class="headerSyncButton syncButton headerButton headerButtonRight${o.syncButton === 'hidden' ? ' hide' : ''}" title="SyncPlay" style="position:absolute;right:120px;top:4px;width:40px;height:32px">G</button>`
+  }</div>
 <div class="mainDrawer" id="nativeDrawer">Native drawer</div>
 ${o.experimental ? '<header class="MuiAppBar-root" id="muiAppBar" style="padding:10px;background:#303030">Experimental app bar</header><div class="MuiDrawer-root" id="muiDrawer">Experimental drawer</div>' : ''}
 <div class="mainAnimatedPages" style="padding:20px">
@@ -476,6 +679,45 @@ window.__syncPlay = {
     route(o.viewshow === false);
   }
 };
+// jellyfin-web 10.11 groupSelectionMenu.show(button): after the group list arrives, an action sheet in a body-level
+// .dialogContainer (z-index 999999 !important in dialoghelper.scss), positioned from the button's bounding box exactly like
+// actionSheet.ts getPosition() (a zero box ends up at 10,10), with a same-URL history entry carrying { dialogs: [hash] }.
+window.__syncMenu = { opened: 0, action: null, pos: null };
+(function () {
+  var btn = document.querySelector('.headerSyncButton');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    setTimeout(function () {
+      var box = btn.getBoundingClientRect();
+      var c = document.createElement('div'); c.className = 'dialogContainer';
+      c.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:999999';
+      var dlg = document.createElement('div'); dlg.className = 'actionSheet dialog opened';
+      dlg.style.cssText = 'background:#222;color:#fff;width:160px;padding:8px';
+      ['New group', 'Join Movie night'].forEach(function (label) {
+        var b = document.createElement('button'); b.className = 'actionSheetMenuItem'; b.textContent = label;
+        b.style.cssText = 'display:block;width:100%';
+        b.addEventListener('click', function () { window.__syncMenu.action = label; close(); });
+        dlg.appendChild(b);
+      });
+      c.appendChild(dlg); document.body.appendChild(c);
+      var w = dlg.offsetWidth || 160, hgt = dlg.offsetHeight || 300;
+      var top = box.top + box.height / 2 - hgt / 2, left = box.left + box.width / 2 - w / 2;
+      if (left + w - innerWidth > 0) left -= left + w - innerWidth + 20;
+      if (top + hgt - innerHeight > 0) top -= top + hgt - innerHeight + 20;
+      top = Math.max(top, 10); left = Math.max(left, 10);
+      dlg.style.position = 'fixed'; dlg.style.margin = '0'; dlg.style.left = left + 'px'; dlg.style.top = top + 'px';
+      window.__syncMenu.opened++; window.__syncMenu.pos = { left: left, top: top };
+      history.pushState({ dialogs: ['dlg' + Date.now()] }, '', location.href);
+      dlg.firstChild.focus();
+      function onKey(e) {
+        if (e.key === 'Escape') close();
+        if (e.key === 'ArrowDown') { (document.activeElement.nextSibling || dlg.firstChild).focus(); e.preventDefault(); }
+      }
+      document.addEventListener('keydown', onKey);
+      function close() { document.removeEventListener('keydown', onKey); c.remove(); history.back(); }
+    }, 80);
+  });
+})();
 if (!location.hash) location.hash = ${JSON.stringify(user ? '#/home' : '#/login')};
 </script>
 <script src="${o.base}/fullui.js"></script>
@@ -498,9 +740,17 @@ window.YT = { Player: function (el, opts) {
   window.__yt.created++; window.__yt.alive++;
   var self = this;
   this.state = -1;
+  this.key = m ? m[1] : '';
+  this.el = el;
+  // the playback clock (getCurrentTime): runs only while the state is 1 (playing)
+  this.acc = 0; this.since = 0;
   this.destroy = function () { el.remove(); window.__yt.alive--; self.dead = true; };
   // test hook: simulate YouTube reporting a state (0 ended, 1 playing, 2 paused)
-  this.emit = function (s) { self.state = s; opts.events.onStateChange({ data: s }); };
+  this.emit = function (s) {
+    if (self.state === 1) self.acc += (Date.now() - self.since) / 1000;
+    if (s === 1) self.since = Date.now();
+    self.state = s; opts.events.onStateChange({ data: s });
+  };
   window.__yt.players.push(this);
   setTimeout(function () {
     if (self.dead) return;
@@ -511,7 +761,8 @@ window.YT = { Player: function (el, opts) {
     // Like YouTube, a state event fires only when the state really changes (playing a playing video is silent).
     self.playVideo = function () { window.__yt.resumed++; setTimeout(function () { if (!self.dead && self.state !== 1) self.emit(1); }, 5); };
     self.pauseVideo = function () { window.__yt.paused++; setTimeout(function () { if (!self.dead && self.state !== 2) self.emit(2); }, 5); };
-    self.seekTo = function (sec) { window.__yt.seeks.push(sec); };
+    self.seekTo = function (sec) { window.__yt.seeks.push(sec); self.acc = sec; self.since = Date.now(); };
+    self.getCurrentTime = function () { return self.state === 1 ? self.acc + (Date.now() - self.since) / 1000 : self.acc; };
     opts.events.onReady({ target: self });
     self.emit(1);
   }, 30);

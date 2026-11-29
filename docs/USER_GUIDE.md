@@ -23,6 +23,7 @@ Across the top you will find, from left to right:
 | **My MowFlix** (your server's name) | Your own things in one place: Continue Watching, My List and the Coming Soon titles you said you want. |
 | **Libraries** | A small menu with links to Jellyfin's own pages: Movies library, TV Shows library, Music, Live TV and Favorites. Use this to browse the *whole* library, because Home, Shows and Movies only show suggestions. |
 | **Use classic view** | Switches back to the standard Jellyfin home page (see section 12). |
+| **Watch party** (two little people) | Opens Jellyfin's own watch-party menu, where you start, join or leave a group (see section 15). While you are in one, a small "Watch party" label next to it says who is leading. |
 | Magnifying glass | Search. |
 | Bell | Notifications, for example "Dune is now available". A number on the bell means unread ones. |
 | Your round profile picture | A small menu with Settings (Jellyfin's own preferences page), Use classic view, Dashboard (only if you are an administrator) and Sign out. |
@@ -285,5 +286,39 @@ Ask your administrator. They can export or delete everything FullUI holds about 
 - **I see a title I rejected.** Rejections apply on the next refresh; reload the page. If it persists in a *search*, that is expected: search shows everything you may see.
 - **There is no Coming Soon row.** The administrator has not entered a TMDB key, or there is nothing new that fits you right now.
 - **Who sees my "I want this"?** The administrator, with your name, next to the title. Nobody else.
+
+---
+
+## 15. Watching together
+
+A **watch party** lets several people, each on their own screen, watch the same thing at the same time. FullUI builds on Jellyfin's own feature for this, called **SyncPlay**.
+
+**Starting or joining.** Click **Watch party** in the top bar. Jellyfin's own menu opens: choose a new group, or join one someone else started. Leave the group from the same menu. (If the button tells you the menu is not available here, choose **Use classic view** and use the group icon at the top of Jellyfin's own page. If it says watch parties are not turned on for your account, ask whoever runs your server.)
+
+**Who leads.** The person who **started the group** leads (FullUI takes the first member it saw in that group). If they leave, the next person who joined leads. The label in the top bar says "Watch party · you're leading" for the leader and "Watch party · following Sam" for everyone else.
+
+**What following means.** While you follow, your screen shows what the leader's FullUI shows, live:
+
+- the same page (Home, Shows, Movies, My page, Search, a full row),
+- the same scroll position, also when your window is a different size,
+- the same rows scrolled sideways, the same title opened up, with the same animations,
+- the hero trailer playing, paused or finished when theirs is,
+- and the same title page when the leader opens one.
+
+**Playback itself is Jellyfin's SyncPlay.** When the leader starts a movie, Jellyfin starts it for everyone and keeps it in step. FullUI steps aside so the player is always visible, and never moves you while you are watching. If your browser blocks autoplay, press the player's own Play button.
+
+**You stay in control.**
+
+- Scroll, click or press a key and you are **browsing on your own**: a bar at the bottom says so. Click **Follow Sam again** to jump back to the leader's screen.
+- **Stop following** (next to the label) stops it for this group until you click **Follow again**. Your browser remembers that choice for you and this group.
+
+**What is shared, and what is not.**
+
+- The others see the leader's screen and rows: what is on it and where they are.
+- Titles you are not allowed to see (parental limits, libraries you do not have) appear as **blank tiles** on your screen. Nothing about them is shown.
+- Your own thumbs, My List and progress stay yours. The leader's ratings are **never** shown to anyone.
+- Nothing about the party is saved: it lives in the server's memory and disappears when the group ends (or after 6 hours without activity).
+
+**If following does not seem to work.** The leader and you must be in the same Jellyfin group, and your server needs a FullUI version with watch parties. With an older server, FullUI shows no watch-party label and everything else works as usual. A company or school network that holds back live updates can make following slower (a few seconds), but it still works.
 
 TMDB: This product uses the TMDB API but is not endorsed or certified by TMDB.

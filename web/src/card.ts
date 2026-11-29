@@ -1,5 +1,5 @@
 import { serverBase } from './api';
-import { h, hasFocusVisible, icon, ICONS, setChildren } from './dom';
+import { h, hasFocusVisible, icon, ICONS, notifyMirror, setChildren } from './dom';
 import { t } from './i18n';
 import { canonItem, canonSoon, itemKey, setRating, setVote, soonSubKey, subscribe, toggleMyList } from './store';
 import { playTrailer, reducedMotion, stopTrailer } from './trailer';
@@ -74,6 +74,26 @@ export function disposeCards(onlyDetached = false): void {
   } else if (expanded && !expanded.el.isConnected) expanded = null;
 }
 let expanded: { el: HTMLElement; collapse: () => void } | null = null;
+/** Programmatic expand per card element (a watch-party follower replays the leader's expansions). */
+const expanders = new WeakMap<HTMLElement, () => void>();
+/** While a follower mirrors the leader, their own mouse hovering or focus moves must not expand or collapse cards. */
+let passiveHover = false;
+export function setPassiveHover(on: boolean): void {
+  passiveHover = on;
+}
+
+/** The expanded card element, if any. */
+export function expandedCard(): HTMLElement | null {
+  return expanded && expanded.el.isConnected ? expanded.el : null;
+}
+
+/** Expand this card exactly as hover/focus would (same CSS animation and card trailer); false if it cannot expand. */
+export function expandCardEl(el: HTMLElement): boolean {
+  const f = expanders.get(el);
+  if (!f) return false;
+  f();
+  return true;
+}
 
 export function collapseExpanded(): boolean {
   if (!expanded) return false;
@@ -276,7 +296,20 @@ function buildInfo(card: ItemCard): HTMLElement {
   );
 }
 
+/**
+ * A blank slot of a mirrored watch-party Home: a title this viewer may not see. Same size as a real card so positions line
+ * up with the leader's screen, but no image, no text, no events and nothing focusable.
+ */
+export function placeholderCard(raw: Pick<ItemCard, 'id' | 'rank'>, variant: 'landscape' | 'top10' = 'landscape'): HTMLElement {
+  const top10 = variant === 'top10';
+  const root = h('div', { class: 'fui-card fui-placeholder' + (top10 ? ' top10' : ''), 'aria-hidden': 'true', data: { id: raw.id } });
+  if (top10 && raw.rank) root.appendChild(h('span', { class: 'fui-rank', text: String(raw.rank) }));
+  root.appendChild(h('div', { class: 'fui-art' }));
+  return root;
+}
+
 export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'landscape'): HTMLElement {
+  if (raw.placeholder) return placeholderCard(raw, variant);
   const card = canonItem(raw);
   const base = serverBase();
   const top10 = variant === 'top10';
@@ -316,11 +349,13 @@ export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'land
     clearTimeout(hoverT);
     clearTimeout(collapseT);
     clearTimeout(trailerT);
+    const was = root.classList.contains('expanded');
     root.classList.remove('expanded');
     root.parentElement?.closest('.fui-row')?.classList.remove('has-expanded');
     art.classList.remove('playing');
     stopTrailer(root);
     if (expanded && expanded.el === root) expanded = null;
+    if (was) notifyMirror();
   };
   const disposeCard = () => {
     clearTimeout(hoverT);
@@ -344,6 +379,7 @@ export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'land
     root.classList.add('expanded');
     root.closest('.fui-row')?.classList.add('has-expanded');
     expanded = { el: root, collapse };
+    notifyMirror();
     if (card.trailerKey && !top10 && !reducedMotion()) {
       trailerT = setTimeout(() => {
         playTrailer(root, stage, card.trailerKey!, { onPlaying: () => art.classList.add('playing') });
@@ -367,12 +403,15 @@ export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'land
   root.addEventListener('contextmenu', (e) => {
     if (lastPointer === 'touch') e.preventDefault();
   });
+  expanders.set(root, expand);
   root.addEventListener('mouseenter', () => {
+    if (passiveHover) return;
     clearTimeout(collapseT);
     clearTimeout(hoverT);
     hoverT = setTimeout(expand, HOVER_DELAY);
   });
   root.addEventListener('mouseleave', () => {
+    if (passiveHover) return;
     clearTimeout(hoverT);
     collapseT = setTimeout(() => {
       if (!hasFocusVisible(root)) collapse();
@@ -380,7 +419,7 @@ export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'land
   });
   root.addEventListener('focusin', () => {
     clearTimeout(collapseT);
-    if (quiet) return;
+    if (quiet || passiveHover) return;
     if (hasFocusVisible(root)) {
       clearTimeout(hoverT);
       hoverT = setTimeout(expand, FOCUS_DELAY);
@@ -389,6 +428,7 @@ export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'land
   root.addEventListener('focusout', (e) => {
     const next = e.relatedTarget as Node | null;
     if (next && root.contains(next)) return;
+    if (passiveHover) return;
     clearTimeout(hoverT);
     collapseT = setTimeout(() => {
       if (!root.matches(':hover')) collapse();

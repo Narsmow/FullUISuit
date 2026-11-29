@@ -135,7 +135,7 @@ export function localTitles(rows: HomeRow[], genre?: string, max = 24): ItemCard
   for (const r of rows) {
     if (SKIP_SUGGEST.has(r.type)) continue;
     for (const i of r.items || []) {
-      if (seen.has(i.id) || i.myRating === -1) continue;
+      if (i.placeholder || seen.has(i.id) || i.myRating === -1) continue;
       if (genre && !(i.genres || []).includes(genre)) continue;
       seen.add(i.id);
       out.push(i);

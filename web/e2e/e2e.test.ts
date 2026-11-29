@@ -3,7 +3,8 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { G, Mock, YT_STUB } from './mock-server';
+import { G, Mock, YT_STUB, type PartyOpts } from './mock-server';
+import type { UiState } from '../src/types';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = join(here, '..', 'e2e-artifacts');
@@ -31,9 +32,12 @@ afterAll(async () => {
   await browser?.close();
   await mock.stop();
 });
+/** Extra browser contexts (other users in a watch party), closed after each test. */
+const extraCtx: BrowserContext[] = [];
 afterEach(async () => {
   await ctx?.close();
   ctx = null;
+  await Promise.all(extraCtx.splice(0).map((c) => c.close()));
 });
 
 interface Opts {
@@ -58,6 +62,9 @@ interface Opts {
 }
 
 async function open(o: Opts = {}): Promise<Page> {
+  // a test that opens twice must not leave the first browser polling the mock in the background
+  await ctx?.close();
+  ctx = null;
   mock.reset();
   mock.base = o.base ?? '';
   mock.experimental = !!o.experimental;
@@ -65,7 +72,21 @@ async function open(o: Opts = {}): Promise<Page> {
   mock.lang = o.lang ?? 'en';
   o.setup?.(mock);
   errors = [];
-  ctx = await browser.newContext({
+  const made = await newPage(o);
+  ctx = made.context;
+  return made.page;
+}
+
+/** Another signed-in browser (a second person) on the same mock server; does not reset the mock. */
+async function openAs(token: string, o: Opts = {}): Promise<Page> {
+  mock.token = token;
+  const made = await newPage(o);
+  extraCtx.push(made.context);
+  return made.page;
+}
+
+async function newPage(o: Opts): Promise<{ context: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext({
     viewport: { width: o.width ?? (o.mobile ? 390 : 1280), height: o.height ?? (o.mobile ? 844 : 800) },
     hasTouch: !!o.mobile,
     isMobile: !!o.mobile,
@@ -82,7 +103,7 @@ async function open(o: Opts = {}): Promise<Page> {
   });
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   await page.goto(mock.origin + mock.base + '/' + (o.hash ? '#' + o.hash.replace(/^#/, '') : ''));
-  return page;
+  return { context: ctx, page };
 }
 
 function noConsoleErrors(allow?: RegExp): void {
@@ -1884,7 +1905,7 @@ describe('only known endpoints are called (new server endpoints are feature-dete
     await page.click('.fui-tab[data-kind="myserver"]');
     await page.waitForSelector('.fui-page-myserver');
     await page.waitForTimeout(500);
-    const known = /^(Status|Home|MyServer|Notifications|Search\?q=.*|Rate|MyList|Vote|Notifications\/Read|Item\/.*)$/;
+    const known = /^(Status|Home|MyServer|Notifications|Search\?q=.*|Rate|MyList|Vote|Notifications\/Read|Item\/.*|Together\/Me)$/;
     expect(mock.calls.map((c) => c.path).filter((p) => !known.test(p))).toEqual([]);
   });
 });
@@ -2055,5 +2076,653 @@ describe('audio track button in the native player bar', () => {
     await page.keyboard.press('Escape');
     expect(await menu(page).count()).toBe(0);
     expect(await page.evaluate(() => document.activeElement?.classList.contains('fui-osd-audio'))).toBe(true);
+  });
+});
+
+/** A fresh mock with these tokens in one SyncPlay group (leader first); pages are then opened with openAs(). */
+async function party(o: PartyOpts = {}): Promise<void> {
+  await ctx?.close();
+  ctx = null;
+  mock.reset();
+  errors = [];
+  mock.joinParty(o);
+}
+
+describe('watch party: party detection, chip and placeholders', () => {
+  const together = () => mock.calls.filter((c) => c.path.startsWith('Together/'));
+
+  it('no party: one cheap Me check, no chip, no other watch-party call', async () => {
+    const page = await open();
+    await homeReady(page);
+    await expect.poll(() => mock.callsTo('GET', 'Together/Me').length).toBeGreaterThan(0);
+    expect(await page.locator('.fui-party').isVisible()).toBe(false);
+    expect(together().every((c) => c.path === 'Together/Me')).toBe(true);
+    noConsoleErrors();
+  });
+
+  it('an older server (404 on Me) shows no chip and makes no further watch-party calls', async () => {
+    const page = await open({ setup: (m) => (m.togetherMissing = true) });
+    await homeReady(page);
+    await expect.poll(() => mock.callsTo('GET', 'Together/Me').length).toBe(1);
+    await page.waitForTimeout(5600); // longer than the 5 s party check
+    expect(together().length).toBe(1);
+    expect(await page.locator('.fui-party').isVisible()).toBe(false);
+    noConsoleErrors(/404/);
+  });
+
+  it('the leader sees "you\'re leading"; a follower sees who they follow, and Stop following is remembered', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await leader.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await leader.locator('.fui-party-text').textContent()).toBe("Watch party · you're leading");
+    expect(await leader.locator('.fui-party-btn').isVisible()).toBe(false);
+
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await follower.locator('.fui-party-text').textContent()).toBe('Watch party · following Sam');
+    // a follower's Home is the leader's rows (Together/Home), not their own
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for You")');
+    expect(await follower.locator('.fui-row-title:has-text("Top Picks for Alex")').count()).toBe(0);
+
+    await follower.click('.fui-party-btn:has-text("Stop following")');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    expect(await follower.locator('.fui-party-text').textContent()).toBe('Watch party · Sam is leading');
+    // remembered per user per group: a reload keeps it
+    await follower.reload();
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await follower.locator('.fui-party-btn').textContent()).toBe('Follow again');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    await follower.click('.fui-party-btn:has-text("Follow again")');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for You")');
+    noConsoleErrors();
+  });
+
+  it('a placeholder card is a blank, same-size slot that is never focusable', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('[data-row-id="toppicks"] .fui-card.fui-placeholder');
+    const ph = follower.locator('[data-row-id="toppicks"] .fui-placeholder').first();
+    expect(await ph.getAttribute('aria-hidden')).toBe('true');
+    expect(await ph.locator('img, [tabindex], button, a').count()).toBe(0);
+    expect((await ph.textContent())?.trim()).toBe('');
+    const [a, b] = await follower.evaluate(() => {
+      const row = document.querySelector('[data-row-id="toppicks"]')!;
+      const real = row.querySelector('.fui-card:not(.fui-placeholder) .fui-art')!.getBoundingClientRect();
+      const blank = row.querySelector('.fui-placeholder .fui-art')!.getBoundingClientRect();
+      return [
+        [Math.round(real.width), Math.round(real.height)],
+        [Math.round(blank.width), Math.round(blank.height)],
+      ];
+    });
+    expect(b).toEqual(a);
+    // keyboard: arrows and Tab walk over it
+    await follower.locator('[data-row-id="toppicks"] .fui-art[role="button"]').first().focus();
+    for (let i = 0; i < 3; i++) {
+      await follower.keyboard.press('ArrowRight');
+      expect(await follower.evaluate(() => !!document.activeElement?.closest('.fui-placeholder'))).toBe(false);
+    }
+    for (let i = 0; i < 6; i++) {
+      await follower.keyboard.press('Tab');
+      expect(await follower.evaluate(() => !!document.activeElement?.closest('.fui-placeholder'))).toBe(false);
+    }
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: the leader shares the screen', () => {
+  const DUNE = '00000006000000000000000000000001'; // the fixture's hero (first title with a backdrop and a trailer)
+  const posts = (user = G('u1')) =>
+    mock
+      .callsTo('POST', 'Together/State')
+      .filter((c) => c.user === user)
+      .map((c) => (c.body as { state: UiState }).state);
+  const last = () => posts().slice(-1)[0];
+
+  it('shares route, scroll anchor, row scroll, expanded card and hero state, only when something changed', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    // one full snapshot as soon as we lead
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    expect(posts()[0].route).toEqual({ kind: 'home' });
+    expect(posts()[0].scroll).toEqual({ y: 0 });
+    expect(typeof posts()[0].at).toBe('number');
+    await expect.poll(() => last().hero?.state, { timeout: 4000 }).toBe('playing');
+    expect(last().hero?.muted).toBe(true);
+    expect(last().hero?.id).toBe(DUNE);
+
+    // expanded card (hover, the normal way)
+    await card(leader, DUNE).hover();
+    await expect.poll(() => last().expanded).toEqual({ rowId: 'toppicks', itemId: DUNE });
+    await leader.mouse.move(5, 300);
+    await expect.poll(() => last().expanded).toBe(null);
+
+    // page scroll as a row anchor + fraction, and a fraction of the scroll range
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 900));
+    await expect.poll(() => last().scroll?.rowId).toBeTruthy();
+    const sc = last().scroll!;
+    expect(typeof sc.frac).toBe('number');
+    expect(sc.y).toBeGreaterThan(0);
+    expect(sc.y).toBeLessThan(1);
+
+    // a row's horizontal scroll as the first visible card + fraction
+    await leader.evaluate(() => {
+      const s = document.querySelector<HTMLElement>('[data-row-id="toppicks"] .fui-strip')!;
+      s.scrollLeft = 700;
+    });
+    await expect.poll(() => last().rows?.toppicks?.index).toBeGreaterThan(0);
+    expect(last().rows!.toppicks.frac).toBeGreaterThanOrEqual(0);
+    expect(last().rows!.toppicks.frac).toBeLessThan(1);
+    expect(last().rows!['top10-movies']).toBeUndefined(); // rows at their start are not listed
+
+    // coalesced: a continuous 1 s scroll sends at most ~10 updates a second
+    await leader.waitForTimeout(400);
+    const before = posts().length;
+    await leader.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          const r = document.getElementById('fullui-root')!;
+          const t0 = performance.now();
+          const step = () => {
+            r.scrollTop += 6;
+            if (performance.now() - t0 < 1000) requestAnimationFrame(step);
+            else done();
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    await leader.waitForTimeout(250);
+    const during = posts().length - before;
+    expect(during).toBeGreaterThan(2);
+    expect(during).toBeLessThanOrEqual(13);
+
+    // idle: nothing changes, nothing is sent
+    await leader.waitForTimeout(1500);
+    const idle = posts().length;
+    await leader.waitForTimeout(1500);
+    expect(posts().length).toBe(idle);
+    noConsoleErrors();
+  });
+
+  it('on a native page only the route is shared, and never the player route', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await expect.poll(() => last().route).toEqual({ kind: 'native', hash: '#/details?id=' + DUNE });
+    expect(last().scroll).toBe(null);
+    expect(last().expanded).toBe(null);
+    await leader.evaluate(() => (window as unknown as { __syncPlay: { start(): void } }).__syncPlay.start());
+    await leader.waitForFunction(() => location.hash === '#/video');
+    await expect.poll(() => last().route).toEqual({ kind: 'native' });
+    expect(posts().every((s) => !JSON.stringify(s).includes('#/video'))).toBe(true);
+    noConsoleErrors();
+  });
+
+  it('a follower never sends; a leader who is no longer the leader (403) stops and re-checks', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    // the creator left and came back: Alex leads now
+    mock.party!.members = ['tok2', 'tok'];
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 500));
+    await leader.waitForSelector('.fui-party-text:has-text("following Alex")', { timeout: 7000 });
+    const n = posts().length;
+    expect(mock.callsTo('POST', 'Together/State').some((c) => c.user === G('u1'))).toBe(true);
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 900));
+    await leader.waitForTimeout(800);
+    expect(posts().length).toBe(n);
+    noConsoleErrors(/403/);
+  });
+});
+
+describe('watch party: opening jellyfin-web\'s own SyncPlay menu from FullUI', () => {
+  type SM = { __syncMenu: { opened: number; action: string | null; pos: { left: number; top: number } | null } };
+  const menu = (page: Page) => page.evaluate(() => (window as unknown as SM).__syncMenu);
+
+  it('the Watch party button opens the native group menu above FullUI, next to the top right, and its keys work', async () => {
+    const page = await open();
+    await homeReady(page);
+    const btn = page.locator('.fui-party-open');
+    expect(await btn.isVisible()).toBe(true); // always there when signed in, also outside a party
+    expect(await btn.textContent()).toBe('Watch party');
+    await btn.click();
+    await page.waitForSelector('.dialogContainer .actionSheet');
+    const m = await menu(page);
+    expect(m.opened).toBe(1);
+    // positioned from the native header button (laid out invisibly for the moment), not stuck in the corner
+    expect(m.pos!.left).toBeGreaterThan(1280 / 2);
+    // above our overlay: the topmost element at the sheet's centre is the sheet
+    const top = await page.evaluate(() => {
+      const r = document.querySelector('.actionSheet')!.getBoundingClientRect();
+      return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.actionSheet');
+    });
+    expect(top).toBe(true);
+    // FullUI still owns the page, and the native header is not shown once the sheet is placed
+    expect(await page.evaluate(() => document.documentElement.classList.contains('fui-owns'))).toBe(true);
+    await page.waitForFunction(() => !document.documentElement.classList.contains('fui-syncmenu'));
+    expect(await page.locator('#nativeHeader').isVisible()).toBe(false);
+    // arrows reach the sheet (FullUI's D-pad handler stands aside while a native dialog is open)
+    await page.keyboard.press('ArrowDown');
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Join Movie night');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await menu(page)).action).toBe('Join Movie night');
+    await page.waitForSelector('.dialogContainer', { state: 'detached' });
+    await homeReady(page);
+    expect(await page.locator('.fui-tab.active').textContent()).toBe('Home');
+    noConsoleErrors();
+  });
+
+  it('Escape closes the native menu, not the FullUI page', async () => {
+    const page = await open({ hash: '/home?fui=movies' });
+    await page.waitForSelector('.fui-page-movies');
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.dialogContainer .actionSheet');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.dialogContainer', { state: 'detached' });
+    await page.waitForTimeout(300);
+    expect(await page.locator('.fui-tab.active').textContent()).toBe('Movies');
+    noConsoleErrors();
+  });
+
+  it('without the native button, a short message says how to get there', async () => {
+    const page = await open({ setup: (m) => (m.syncButton = 'missing') });
+    await homeReady(page);
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.fui-toast:not(.fui-hidden)');
+    expect(await page.locator('.fui-toast').textContent()).toBe(
+      'The watch party menu is not available here. Choose "Use classic view", then the group icon at the top.',
+    );
+    expect(await page.locator('.dialogContainer').count()).toBe(0);
+    noConsoleErrors();
+  });
+
+  it('when SyncPlay is off for the account, it says so instead of opening anything', async () => {
+    const page = await open({ setup: (m) => (m.syncButton = 'hidden') });
+    await homeReady(page);
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.fui-toast:not(.fui-hidden)');
+    expect(await page.locator('.fui-toast').textContent()).toContain("aren't turned on for your account");
+    await page.waitForTimeout(300);
+    expect((await menu(page)).opened).toBe(0);
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: a follower receives the leader\'s screen', () => {
+  const statePolls = (user = G('u2')) => mock.callsTo('GET', 'Together/State').filter((c) => c.user === user);
+  const sinceOf = (c: { query?: string }) => Number(new URLSearchParams(c.query || '').get('since'));
+  const scrollLeader = (p: Page, y: number) => p.evaluate((v) => (document.getElementById('fullui-root')!.scrollTop = v), y);
+
+  it('reads the event stream with fetch() and the auth header; when it is cut, long-polls from the last seq it got', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    const call = mock.callsTo('GET', 'Together/Stream').find((c) => c.user === G('u2'))!;
+    expect(call.auth).toBe('MediaBrowser Token="tok2"'); // a header, never a token in the URL
+    expect(call.query).toBe('');
+    await scrollLeader(leader, 400);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(1);
+    await leader.waitForTimeout(400);
+    expect(statePolls()).toEqual([]); // the stream works: no long-poll at all
+    const seq = mock.partySeq;
+    mock.streamMode = 'close';
+    mock.wake(); // the server ends the stream
+    await expect.poll(() => statePolls().length).toBeGreaterThan(0);
+    expect(sinceOf(statePolls()[0])).toBe(seq); // everything the stream carried was taken in
+    noConsoleErrors();
+  });
+
+  it('a stream that fails (500) falls back to the long-poll, which follows every new state', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    mock.streamMode = 'fail';
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(0);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => statePolls().length).toBeGreaterThan(1);
+    // the late joiner's first poll (since=0) is answered at once with the snapshot; the next one waits from there
+    expect(sinceOf(statePolls()[0])).toBe(0);
+    await expect.poll(() => sinceOf(statePolls().slice(-1)[0])).toBe(mock.partySeq);
+    await scrollLeader(leader, 600);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(sinceOf(statePolls().slice(-1)[0]));
+    await expect.poll(() => sinceOf(statePolls().slice(-1)[0])).toBe(mock.partySeq);
+    // and the screen follows through it
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
+    noConsoleErrors(/500/);
+  });
+
+  it('a stream that never sends a byte (a buffering proxy) is backed up by the long-poll within seconds', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    mock.streamMode = 'silent';
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await expect.poll(() => statePolls().length, { timeout: 5000 }).toBeGreaterThan(0);
+    noConsoleErrors();
+  });
+
+  it('Stop following closes the channel; the leader\'s own browser never listens', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await follower.click('.fui-party-btn:has-text("Stop following")');
+    await expect.poll(() => mock.streamsOpen).toBe(0);
+    const recv = () =>
+      mock.calls.filter((c) => c.user === G('u2') && c.method === 'GET' && (c.path === 'Together/State' || c.path === 'Together/Stream')).length;
+    const n = recv();
+    await scrollLeader(leader, 500);
+    await follower.waitForTimeout(800);
+    expect(recv()).toBe(n);
+    expect(mock.callsTo('GET', 'Together/Stream').filter((c) => c.user === G('u1'))).toEqual([]);
+    expect(statePolls(G('u1'))).toEqual([]);
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: two browsers, the follower\'s screen matches the leader\'s', () => {
+  const DUNE = '00000006000000000000000000000001';
+  type Anchor = { rowId: string; frac: number } | null;
+  /** The page anchor as each screen sees it: the row at the top and how far into it (window-size independent). */
+  const anchorOf = (p: Page, rowId: string) =>
+    p.evaluate((id) => {
+      const root = document.getElementById('fullui-root')!;
+      const row = document.querySelector<HTMLElement>(`.fui-row[data-row-id="${id}"]`);
+      if (!row) return null;
+      const top = row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+      return { rowId: id, frac: (root.scrollTop - top) / row.offsetHeight };
+    }, rowId) as Promise<Anchor>;
+  /** First visible card + fraction of a row strip. */
+  const stripOf = (p: Page, rowId: string) =>
+    p.evaluate((id) => {
+      const s = document.querySelector<HTMLElement>(`[data-row-id="${id}"] .fui-strip`)!;
+      const cards = Array.from(s.children) as HTMLElement[];
+      const pad = parseFloat(getComputedStyle(s).paddingLeft) || 0;
+      const x = s.scrollLeft - pad;
+      const lefts = cards.map((c) => c.offsetLeft - cards[0].offsetLeft);
+      let i = 0;
+      while (i + 1 < lefts.length && lefts[i + 1] <= x + 0.5) i++;
+      return { index: i, frac: (x - lefts[i]) / (lefts[1] - lefts[0]) };
+    }, rowId);
+  const leaderSeq = () => mock.partySeq;
+  const ms = async (since: number) => Date.now() - since;
+
+  async function pair(o: { followerWidth?: number; followerHeight?: number } = {}) {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2', { width: o.followerWidth ?? 1100, height: o.followerHeight ?? 700 });
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    return { leader, follower };
+  }
+
+  it('follows route, scroll anchor, row scroll, card expansion and the hero trailer within 500 ms', async () => {
+    const { leader, follower } = await pair();
+
+    // route: a tab change goes through FullUI's own navigation on the follower (no hashchange there)
+    await follower.evaluate(() => {
+      (window as unknown as { __hc: number }).__hc = 0;
+      window.addEventListener('hashchange', () => (window as unknown as { __hc: number }).__hc++);
+    });
+    let t0 = Date.now();
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
+    await follower.waitForSelector('.fui-page-movies');
+    expect(await ms(t0)).toBeLessThan(800); // includes the Movies page render on the follower
+    expect(await follower.evaluate(() => (window as unknown as { __hc: number }).__hc)).toBe(0);
+    await leader.click('.fui-tab[data-kind="home"]');
+    await follower.waitForSelector('.fui-page-home .fui-hero');
+    await homeReady(follower);
+
+    // page scroll: the same row at the top, the same fraction of it, on a smaller window; it glides there (rAF easing)
+    await follower.evaluate(() => {
+      const r = document.getElementById('fullui-root')!;
+      const seen: number[] = [];
+      (window as unknown as { __ys: number[] }).__ys = seen;
+      const t0 = performance.now();
+      const tick = () => {
+        seen.push(r.scrollTop);
+        if (performance.now() - t0 < 1500) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 1100));
+    const seq = leaderSeq();
+    t0 = Date.now();
+    await expect.poll(leaderSeq).toBeGreaterThan(seq);
+    const want = await leader.evaluate(() => {
+      const root = document.getElementById('fullui-root')!;
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('.fui-row[data-row-id]'));
+      let pick = rows[0];
+      for (const r of rows) if (r.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop <= root.scrollTop + 0.5) pick = r;
+      return pick.dataset.rowId!;
+    });
+    const lead = (await anchorOf(leader, want))!;
+    await expect
+      .poll(async () => Math.abs((await anchorOf(follower, want))!.frac - lead.frac), { timeout: 2000, interval: 20 })
+      .toBeLessThan(0.03);
+    expect(await ms(t0)).toBeLessThan(500);
+    const ys = await follower.evaluate(() => (window as unknown as { __ys: number[] }).__ys);
+    const end = ys[ys.length - 1];
+    expect(new Set(ys.filter((y) => y > 1 && Math.abs(y - end) > 1)).size).toBeGreaterThan(2); // in-between frames: a glide, not a jump
+
+    // a row's horizontal scroll: the same first visible card and fraction
+    await leader.evaluate(() => (document.querySelector<HTMLElement>('[data-row-id="top10-movies"] .fui-strip')!.scrollLeft = 333));
+    t0 = Date.now();
+    const ls = await stripOf(leader, 'top10-movies');
+    await expect
+      .poll(async () => {
+        const f = await stripOf(follower, 'top10-movies');
+        return f.index === ls.index && Math.abs(f.frac - ls.frac) < 0.03;
+      }, { timeout: 2000, interval: 20 })
+      .toBe(true);
+    expect(await ms(t0)).toBeLessThan(500);
+
+    // back to the top; the expanded card (same id, same row) opens on the follower with its own animation
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 0));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.scrollTop < 2);
+    await card(leader, DUNE).hover();
+    await leader.waitForSelector(`[data-row-id="toppicks"] .fui-card.expanded[data-id="${DUNE}"]`);
+    t0 = Date.now();
+    await follower.waitForSelector(`[data-row-id="toppicks"] .fui-card.expanded[data-id="${DUNE}"]`, { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    expect(await follower.locator('.fui-card.expanded').count()).toBe(1);
+    await leader.mouse.move(5, 300);
+    await leader.waitForSelector('.fui-card.expanded', { state: 'detached' });
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-card.expanded', { state: 'detached', timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+
+    // hero trailer: pause, play, and the end follow the leader
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForSelector('.fui-hero.trailer-on');
+    await leader.click('.fui-hero-pause');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero-pause[aria-pressed="true"]', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    await leader.click('.fui-hero-pause');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero-pause[aria-pressed="false"]', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    await leader.evaluate(() => {
+      const yt = (window as unknown as { __yt: { players: Array<{ el: Element; dead?: boolean; emit(s: number): void }> } }).__yt;
+      yt.players.filter((p) => !p.dead && p.el.closest('.fui-hero')).forEach((p) => p.emit(0));
+    });
+    await leader.waitForSelector('.fui-hero.trailer-ended');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero.trailer-ended', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    noConsoleErrors();
+  });
+
+  it('the follower\'s trailer is moved to the leader\'s point when it drifts more than 2 s', async () => {
+    const { leader, follower } = await pair();
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForSelector('.fui-hero.trailer-on');
+    // the leader's trailer jumps ahead (e.g. it buffered less): the follower seeks to match
+    await leader.evaluate(() => {
+      const yt = (window as unknown as { __yt: { players: Array<{ el: Element; dead?: boolean; acc: number; since: number }> } }).__yt;
+      yt.players.filter((p) => !p.dead && p.el.closest('.fui-hero')).forEach((p) => ((p.acc = 30), (p.since = Date.now())));
+    });
+    await expect
+      .poll(() => follower.evaluate(() => (window as unknown as { __yt: { seeks: number[] } }).__yt.seeks.slice(-1)[0] ?? 0), { timeout: 5000 })
+      .toBeGreaterThan(28);
+    noConsoleErrors();
+  });
+
+  it('a late joiner gets the snapshot: same page, same place', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await leader.waitForSelector('.fui-page-movies .fui-row');
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 300));
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('movies');
+    await expect.poll(() => (mock.partyState as UiState | null)?.scroll?.rowId).toBeTruthy();
+    const rowId = (mock.partyState as UiState).scroll!.rowId!;
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]');
+    const lead = (await anchorOf(leader, rowId))!;
+    await expect.poll(async () => Math.abs(((await anchorOf(follower, rowId)) ?? { frac: 9 }).frac - lead.frac)).toBeLessThan(0.03);
+    noConsoleErrors();
+  });
+
+  it('follows the leader to a native title page, and back home', async () => {
+    const { leader, follower } = await pair();
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE, { timeout: 2000 });
+    await follower.locator('#nativeDetails').waitFor({ state: 'visible' });
+    await leader.evaluate(() => (location.hash = '#/home'));
+    await follower.waitForFunction(() => location.hash === '#/home', undefined, { timeout: 2000 });
+    await homeReady(follower);
+    noConsoleErrors();
+  });
+
+  it('a follower in the native player is never moved; they catch up when playback ends', async () => {
+    const { leader, follower } = await pair();
+    type SP = { __syncPlay: { start(o?: object): void; stop(o?: object): void } };
+    await follower.evaluate(() => (window as unknown as SP).__syncPlay.start({ navigate: false }));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.classList.contains('fui-hidden'));
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('native');
+    await follower.waitForTimeout(800);
+    expect(await follower.evaluate(() => location.hash)).toBe('#/home');
+    expect(await follower.locator('.videoPlayerContainer').count()).toBe(1);
+    await follower.evaluate(() => (window as unknown as SP).__syncPlay.stop());
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE, { timeout: 3000 });
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: replay respects the follower\'s own settings', () => {
+  it('with prefers-reduced-motion the follower jumps (no glide) and plays no trailer', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2', { reducedMotion: true });
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await follower.evaluate(() => {
+      const r = document.getElementById('fullui-root')!;
+      const seen: number[] = [];
+      (window as unknown as { __ys: number[] }).__ys = seen;
+      const t0 = performance.now();
+      const tick = () => {
+        seen.push(r.scrollTop);
+        if (performance.now() - t0 < 1200) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 1000));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.scrollTop > 100);
+    await follower.waitForTimeout(1300);
+    const ys = await follower.evaluate(() => (window as unknown as { __ys: number[] }).__ys);
+    expect(new Set(ys).size).toBeLessThanOrEqual(2); // 0, then the target
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForTimeout(500);
+    expect(await follower.locator('.fui-yt-frame').count()).toBe(0);
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: the follower stays in control', () => {
+  const DUNE = '00000006000000000000000000000001';
+  async function pair() {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    return { leader, follower };
+  }
+  const banner = (p: Page) => p.locator('.fui-party-banner');
+
+  it('scrolling on their own pauses mirroring with a banner; Follow again jumps back to the leader\'s screen', async () => {
+    const { leader, follower } = await pair();
+    expect(await banner(follower).isVisible()).toBe(false);
+    await follower.mouse.move(600, 500);
+    await follower.mouse.wheel(0, 400);
+    await banner(follower).waitFor({ state: 'visible' });
+    expect(await banner(follower).textContent()).toBe("You're browsing on your ownFollow Sam again");
+    // the leader moves on; the follower stays where they are
+    await leader.click('.fui-tab[data-kind="shows"]');
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('shows');
+    await follower.waitForTimeout(600);
+    expect(await follower.locator('.fui-tab.active').getAttribute('data-kind')).toBe('home');
+    // our own programmatic scrolls never count as input: Follow again re-applies the newest snapshot
+    await follower.click('.fui-party-banner .fui-banner-btn');
+    await follower.waitForSelector('.fui-tab.active[data-kind="shows"]', { timeout: 2000 });
+    expect(await banner(follower).isVisible()).toBe(false);
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
+    expect(await banner(follower).isVisible()).toBe(false);
+    noConsoleErrors();
+  });
+
+  it('a key press pauses too, and the follower\'s own clicks are never blocked', async () => {
+    const { follower } = await pair();
+    await follower.keyboard.press('ArrowDown');
+    await banner(follower).waitFor({ state: 'visible' });
+    await follower.click('.fui-party-banner .fui-banner-btn');
+    await banner(follower).waitFor({ state: 'hidden' });
+    // a click on a card does what it always does (opens the title), and pauses mirroring
+    await card(follower, DUNE).click();
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE);
+    await banner(follower).waitFor({ state: 'visible' });
+    noConsoleErrors();
+  });
+
+  it('leaving the party restores the follower\'s own Home and normal behaviour', async () => {
+    const { follower } = await pair();
+    await follower.mouse.move(600, 500);
+    await follower.mouse.wheel(0, 300);
+    await banner(follower).waitFor({ state: 'visible' });
+    mock.endParty();
+    await follower.waitForSelector('.fui-party', { state: 'hidden', timeout: 8000 });
+    await banner(follower).waitFor({ state: 'hidden' });
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    await follower.waitForTimeout(500);
+    expect(mock.streamsOpen).toBe(0);
+    // cards expand on hover again
+    await card(follower, G('a1')).hover();
+    await follower.waitForSelector(`.fui-card.expanded[data-id="${G('a1')}"]`);
+    noConsoleErrors(/409/); // the stream/long-poll answer 409 once the group is gone (the browser logs that)
   });
 });

@@ -1,10 +1,23 @@
 import { serverBase } from './api';
 import { createAttribution } from './attribution';
 import { badgeChips, createCard, createComingSoonCard, fadeIn, metaLine, openDetails, playItem, whyLine } from './card';
-import { h, icon, ICONS, setChildren } from './dom';
+import { h, icon, ICONS, notifyMirror, setChildren } from './dom';
 import { t } from './i18n';
 import { canonItem, goTo } from './store';
-import { isTrailerMuted, pauseTrailer, playTrailer, reducedMotion, replayTrailer, resumeTrailer, setTrailerMuted, stopTrailer } from './trailer';
+import type { HeroMirror } from './mirror';
+import {
+  isTrailerMuted,
+  pauseTrailer,
+  playTrailer,
+  reducedMotion,
+  replayTrailer,
+  resumeTrailer,
+  seekTrailer,
+  setTrailerMuted,
+  stopTrailer,
+  trailerReady,
+  trailerTime,
+} from './trailer';
 import type { HomeRow, ItemCard } from './types';
 import { imageUrl, pickImageWidth, routeHash } from './util';
 
@@ -199,14 +212,15 @@ export function createHero(raw: ItemCard): HTMLElement {
   // --- controls: pause/play (WCAG 2.2.2), mute, replay ---
   const muteBtn = h('button', { type: 'button', class: 'fui-hero-mute fui-hidden', 'aria-label': t('hero.unmute'), title: t('hero.unmuteTitle') });
   muteBtn.appendChild(icon(ICONS.mute));
-  muteBtn.addEventListener('click', () => {
-    const muted = !isTrailerMuted(owner);
+  const setMuted = (muted: boolean) => {
     setTrailerMuted(owner, muted);
     setChildren(muteBtn, icon(muted ? ICONS.mute : ICONS.unmute));
     const label = muted ? t('hero.unmute') : t('hero.mute');
     muteBtn.setAttribute('aria-label', label);
     muteBtn.title = label;
-  });
+    notifyMirror();
+  };
+  muteBtn.addEventListener('click', () => setMuted(!isTrailerMuted(owner)));
   // aria-pressed="true" means "paused"; the label stays constant so it is not announced twice
   const pauseBtn = ctlBtn('fui-hero-pause fui-hidden', t('hero.pause'), ICONS.pause);
   pauseBtn.setAttribute('aria-pressed', 'false');
@@ -252,6 +266,7 @@ export function createHero(raw: ItemCard): HTMLElement {
   let io: IntersectionObserver | null = null;
   let startT: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
+  let started = false;
 
   const wantPlaying = () => !userPaused && inView && !document.hidden && !ended;
   const syncPlayback = () => {
@@ -276,39 +291,45 @@ export function createHero(raw: ItemCard): HTMLElement {
     pauseBtn.setAttribute('aria-pressed', String(p));
     setChildren(pauseBtn, icon(p ? ICONS.play : ICONS.pause));
     syncPlayback();
+    notifyMirror();
+  };
+  const showEnded = () => {
+    // fade back to the poster/backdrop; offer a replay
+    ended = true;
+    hero.classList.remove('trailer-on');
+    hero.classList.add('trailer-ended');
+    muteBtn.classList.add('fui-hidden');
+    pauseBtn.classList.add('fui-hidden');
+    replayBtn.classList.remove('fui-hidden');
+    notifyMirror();
   };
 
   const start = () => {
+    started = true;
+    clearTimeout(startT);
     playTrailer(owner, trailer, card.trailerKey!, {
       onPlaying: () => {
         ended = false;
         showPlayingUi();
         if (!wantPlaying()) pauseTrailer(owner); // it began while the tab was hidden or the hero scrolled away
+        notifyMirror();
       },
       onFail: () => {
         hideTrailerUi();
         replayBtn.classList.add('fui-hidden');
+        notifyMirror();
       },
       onStop: () => {
         // a card trailer took over: drop the hero's "playing" look (it resumes when the card stops)
         hideTrailerUi();
+        notifyMirror();
       },
-      onEnded: () => {
-        // fade back to the poster/backdrop; offer a replay
-        ended = true;
-        hero.classList.remove('trailer-on');
-        hero.classList.add('trailer-ended');
-        muteBtn.classList.add('fui-hidden');
-        pauseBtn.classList.add('fui-hidden');
-        replayBtn.classList.remove('fui-hidden');
-      },
+      onEnded: showEnded,
       shouldResume: () => !gone && !userPaused && !ended && inView && !document.hidden,
     });
     syncPlayback();
   };
-
-  pauseBtn.addEventListener('click', () => setPaused(!userPaused));
-  replayBtn.addEventListener('click', () => {
+  const replay = () => {
     ended = false;
     hero.classList.remove('trailer-ended');
     replayBtn.classList.add('fui-hidden');
@@ -317,7 +338,40 @@ export function createHero(raw: ItemCard): HTMLElement {
     setChildren(pauseBtn, icon(ICONS.pause));
     if (!replayTrailer(owner)) start();
     else syncPlayback();
-  });
+    notifyMirror();
+  };
+
+  pauseBtn.addEventListener('click', () => setPaused(!userPaused));
+  replayBtn.addEventListener('click', replay);
+
+  // Watch party: the leader's hero state is shared, and a follower's hero replays it with its own controls and animations.
+  const mirror: HeroMirror = {
+    get: () => ({
+      id: card.id,
+      state: ended ? 'ended' : userPaused ? 'paused' : hero.classList.contains('trailer-on') ? 'playing' : 'off',
+      muted: isTrailerMuted(owner),
+      t: Math.round(trailerTime(owner) * 10) / 10,
+    }),
+    apply: (s, at) => {
+      if (gone || !hero.isConnected) return;
+      if (s.state === 'playing' || s.state === 'paused') {
+        if (ended) replay();
+        else if (!started) start();
+        if (s.state === 'paused' && !userPaused) setPaused(true);
+        if (s.state === 'playing' && userPaused) setPaused(false);
+        if (trailerReady(owner) && Math.abs(trailerTime(owner) - at) > 2) seekTrailer(owner, at);
+      } else if (s.state === 'ended' && !ended && started) {
+        pauseTrailer(owner);
+        showEnded();
+      }
+      if (trailerReady(owner) && typeof s.muted === 'boolean' && s.muted !== isTrailerMuted(owner)) {
+        // sound needs a click on this page first (browser autoplay rules): never unmute into a forced pause
+        const act = (navigator as Navigator & { userActivation?: { hasBeenActive: boolean } }).userActivation;
+        if (s.muted || !act || act.hasBeenActive) setMuted(s.muted);
+      }
+    },
+  };
+  (hero as HTMLElement & { _mirror?: HeroMirror })._mirror = mirror;
 
   const onVis = () => syncPlayback();
   document.addEventListener('visibilitychange', onVis);
