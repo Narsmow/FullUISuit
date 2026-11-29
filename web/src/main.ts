@@ -53,6 +53,16 @@ function start(): void {
   const together = createTogether({
     root,
     owning: () => owning,
+    follow: (kind, q) => {
+      const target = routeHash(kind, q);
+      // from a native page: a real navigation, so jellyfin-web shows its home under us as usual
+      if (!owning) {
+        if (location.hash !== target) location.hash = target;
+        return;
+      }
+      if (location.hash !== target) history.replaceState(history.state, '', target);
+      sync(kind === 'search'); // the search page has one key for every query: redraw it for the new one
+    },
     onFollowChange: () => {
       home = null;
       // deferred: this can be reached from inside sync()
@@ -282,7 +292,7 @@ function start(): void {
     const y = scrollMemo.get(key);
     root.scrollTop = y || 0;
     p.focusFirst?.();
-    together.changed();
+    together.mounted();
   }
 
   function settleStatus(): Promise<void> {

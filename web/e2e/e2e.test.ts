@@ -2359,3 +2359,230 @@ describe('watch party: a follower receives the leader\'s screen', () => {
     noConsoleErrors();
   });
 });
+
+describe('watch party: two browsers, the follower\'s screen matches the leader\'s', () => {
+  const DUNE = '00000006000000000000000000000001';
+  type Anchor = { rowId: string; frac: number } | null;
+  /** The page anchor as each screen sees it: the row at the top and how far into it (window-size independent). */
+  const anchorOf = (p: Page, rowId: string) =>
+    p.evaluate((id) => {
+      const root = document.getElementById('fullui-root')!;
+      const row = document.querySelector<HTMLElement>(`.fui-row[data-row-id="${id}"]`);
+      if (!row) return null;
+      const top = row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+      return { rowId: id, frac: (root.scrollTop - top) / row.offsetHeight };
+    }, rowId) as Promise<Anchor>;
+  /** First visible card + fraction of a row strip. */
+  const stripOf = (p: Page, rowId: string) =>
+    p.evaluate((id) => {
+      const s = document.querySelector<HTMLElement>(`[data-row-id="${id}"] .fui-strip`)!;
+      const cards = Array.from(s.children) as HTMLElement[];
+      const pad = parseFloat(getComputedStyle(s).paddingLeft) || 0;
+      const x = s.scrollLeft - pad;
+      const lefts = cards.map((c) => c.offsetLeft - cards[0].offsetLeft);
+      let i = 0;
+      while (i + 1 < lefts.length && lefts[i + 1] <= x + 0.5) i++;
+      return { index: i, frac: (x - lefts[i]) / (lefts[1] - lefts[0]) };
+    }, rowId);
+  const leaderSeq = () => mock.partySeq;
+  const ms = async (since: number) => Date.now() - since;
+
+  async function pair(o: { followerWidth?: number; followerHeight?: number } = {}) {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2', { width: o.followerWidth ?? 1100, height: o.followerHeight ?? 700 });
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    return { leader, follower };
+  }
+
+  it('follows route, scroll anchor, row scroll, card expansion and the hero trailer within 500 ms', async () => {
+    const { leader, follower } = await pair();
+
+    // route: a tab change goes through FullUI's own navigation on the follower (no hashchange there)
+    await follower.evaluate(() => {
+      (window as unknown as { __hc: number }).__hc = 0;
+      window.addEventListener('hashchange', () => (window as unknown as { __hc: number }).__hc++);
+    });
+    let t0 = Date.now();
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
+    await follower.waitForSelector('.fui-page-movies');
+    expect(await ms(t0)).toBeLessThan(800); // includes the Movies page render on the follower
+    expect(await follower.evaluate(() => (window as unknown as { __hc: number }).__hc)).toBe(0);
+    await leader.click('.fui-tab[data-kind="home"]');
+    await follower.waitForSelector('.fui-page-home .fui-hero');
+    await homeReady(follower);
+
+    // page scroll: the same row at the top, the same fraction of it, on a smaller window; it glides there (rAF easing)
+    await follower.evaluate(() => {
+      const r = document.getElementById('fullui-root')!;
+      const seen: number[] = [];
+      (window as unknown as { __ys: number[] }).__ys = seen;
+      const t0 = performance.now();
+      const tick = () => {
+        seen.push(r.scrollTop);
+        if (performance.now() - t0 < 1500) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 1100));
+    const seq = leaderSeq();
+    t0 = Date.now();
+    await expect.poll(leaderSeq).toBeGreaterThan(seq);
+    const want = await leader.evaluate(() => {
+      const root = document.getElementById('fullui-root')!;
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('.fui-row[data-row-id]'));
+      let pick = rows[0];
+      for (const r of rows) if (r.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop <= root.scrollTop + 0.5) pick = r;
+      return pick.dataset.rowId!;
+    });
+    const lead = (await anchorOf(leader, want))!;
+    await expect
+      .poll(async () => Math.abs((await anchorOf(follower, want))!.frac - lead.frac), { timeout: 2000, interval: 20 })
+      .toBeLessThan(0.03);
+    expect(await ms(t0)).toBeLessThan(500);
+    const ys = await follower.evaluate(() => (window as unknown as { __ys: number[] }).__ys);
+    const end = ys[ys.length - 1];
+    expect(new Set(ys.filter((y) => y > 1 && Math.abs(y - end) > 1)).size).toBeGreaterThan(2); // in-between frames: a glide, not a jump
+
+    // a row's horizontal scroll: the same first visible card and fraction
+    await leader.evaluate(() => (document.querySelector<HTMLElement>('[data-row-id="top10-movies"] .fui-strip')!.scrollLeft = 333));
+    t0 = Date.now();
+    const ls = await stripOf(leader, 'top10-movies');
+    await expect
+      .poll(async () => {
+        const f = await stripOf(follower, 'top10-movies');
+        return f.index === ls.index && Math.abs(f.frac - ls.frac) < 0.03;
+      }, { timeout: 2000, interval: 20 })
+      .toBe(true);
+    expect(await ms(t0)).toBeLessThan(500);
+
+    // back to the top; the expanded card (same id, same row) opens on the follower with its own animation
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 0));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.scrollTop < 2);
+    await card(leader, DUNE).hover();
+    await leader.waitForSelector(`[data-row-id="toppicks"] .fui-card.expanded[data-id="${DUNE}"]`);
+    t0 = Date.now();
+    await follower.waitForSelector(`[data-row-id="toppicks"] .fui-card.expanded[data-id="${DUNE}"]`, { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    expect(await follower.locator('.fui-card.expanded').count()).toBe(1);
+    await leader.mouse.move(5, 300);
+    await leader.waitForSelector('.fui-card.expanded', { state: 'detached' });
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-card.expanded', { state: 'detached', timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+
+    // hero trailer: pause, play, and the end follow the leader
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForSelector('.fui-hero.trailer-on');
+    await leader.click('.fui-hero-pause');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero-pause[aria-pressed="true"]', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    await leader.click('.fui-hero-pause');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero-pause[aria-pressed="false"]', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    await leader.evaluate(() => {
+      const yt = (window as unknown as { __yt: { players: Array<{ el: Element; dead?: boolean; emit(s: number): void }> } }).__yt;
+      yt.players.filter((p) => !p.dead && p.el.closest('.fui-hero')).forEach((p) => p.emit(0));
+    });
+    await leader.waitForSelector('.fui-hero.trailer-ended');
+    t0 = Date.now();
+    await follower.waitForSelector('.fui-hero.trailer-ended', { timeout: 2000 });
+    expect(await ms(t0)).toBeLessThan(500);
+    noConsoleErrors();
+  });
+
+  it('the follower\'s trailer is moved to the leader\'s point when it drifts more than 2 s', async () => {
+    const { leader, follower } = await pair();
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForSelector('.fui-hero.trailer-on');
+    // the leader's trailer jumps ahead (e.g. it buffered less): the follower seeks to match
+    await leader.evaluate(() => {
+      const yt = (window as unknown as { __yt: { players: Array<{ el: Element; dead?: boolean; acc: number; since: number }> } }).__yt;
+      yt.players.filter((p) => !p.dead && p.el.closest('.fui-hero')).forEach((p) => ((p.acc = 30), (p.since = Date.now())));
+    });
+    await expect
+      .poll(() => follower.evaluate(() => (window as unknown as { __yt: { seeks: number[] } }).__yt.seeks.slice(-1)[0] ?? 0), { timeout: 5000 })
+      .toBeGreaterThan(28);
+    noConsoleErrors();
+  });
+
+  it('a late joiner gets the snapshot: same page, same place', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await leader.waitForSelector('.fui-page-movies .fui-row');
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 300));
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('movies');
+    await expect.poll(() => (mock.partyState as UiState | null)?.scroll?.rowId).toBeTruthy();
+    const rowId = (mock.partyState as UiState).scroll!.rowId!;
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]');
+    const lead = (await anchorOf(leader, rowId))!;
+    await expect.poll(async () => Math.abs(((await anchorOf(follower, rowId)) ?? { frac: 9 }).frac - lead.frac)).toBeLessThan(0.03);
+    noConsoleErrors();
+  });
+
+  it('follows the leader to a native title page, and back home', async () => {
+    const { leader, follower } = await pair();
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE, { timeout: 2000 });
+    await follower.locator('#nativeDetails').waitFor({ state: 'visible' });
+    await leader.evaluate(() => (location.hash = '#/home'));
+    await follower.waitForFunction(() => location.hash === '#/home', undefined, { timeout: 2000 });
+    await homeReady(follower);
+    noConsoleErrors();
+  });
+
+  it('a follower in the native player is never moved; they catch up when playback ends', async () => {
+    const { leader, follower } = await pair();
+    type SP = { __syncPlay: { start(o?: object): void; stop(o?: object): void } };
+    await follower.evaluate(() => (window as unknown as SP).__syncPlay.start({ navigate: false }));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.classList.contains('fui-hidden'));
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('native');
+    await follower.waitForTimeout(800);
+    expect(await follower.evaluate(() => location.hash)).toBe('#/home');
+    expect(await follower.locator('.videoPlayerContainer').count()).toBe(1);
+    await follower.evaluate(() => (window as unknown as SP).__syncPlay.stop());
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE, { timeout: 3000 });
+    noConsoleErrors();
+  });
+});
+
+describe('watch party: replay respects the follower\'s own settings', () => {
+  it('with prefers-reduced-motion the follower jumps (no glide) and plays no trailer', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2', { reducedMotion: true });
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await follower.evaluate(() => {
+      const r = document.getElementById('fullui-root')!;
+      const seen: number[] = [];
+      (window as unknown as { __ys: number[] }).__ys = seen;
+      const t0 = performance.now();
+      const tick = () => {
+        seen.push(r.scrollTop);
+        if (performance.now() - t0 < 1200) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 1000));
+    await follower.waitForFunction(() => document.getElementById('fullui-root')!.scrollTop > 100);
+    await follower.waitForTimeout(1300);
+    const ys = await follower.evaluate(() => (window as unknown as { __ys: number[] }).__ys);
+    expect(new Set(ys).size).toBeLessThanOrEqual(2); // 0, then the target
+    await leader.waitForSelector('.fui-hero.trailer-on');
+    await follower.waitForTimeout(500);
+    expect(await follower.locator('.fui-yt-frame').count()).toBe(0);
+    noConsoleErrors();
+  });
+});

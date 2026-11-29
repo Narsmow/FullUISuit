@@ -719,6 +719,7 @@ window.YT = { Player: function (el, opts) {
   var self = this;
   this.state = -1;
   this.key = m ? m[1] : '';
+  this.el = el;
   // the playback clock (getCurrentTime): runs only while the state is 1 (playing)
   this.acc = 0; this.since = 0;
   this.destroy = function () { el.remove(); window.__yt.alive--; self.dead = true; };

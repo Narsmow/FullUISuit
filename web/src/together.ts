@@ -8,10 +8,12 @@ import { h, icon, ICONS, MIRROR_EVENT } from './dom';
 import { t } from './i18n';
 import { captureState, stateKey } from './mirror';
 import { nativePlayerPresent } from './nativePlayer';
+import { createReplay } from './replay';
+import { setPassiveHover } from './card';
 import { toast } from './store';
 import { openSyncMenu } from './syncMenu';
 import { SseParser } from './sse';
-import type { TogetherMe, TogetherState, UiState } from './types';
+import type { RouteKind, TogetherMe, TogetherState, UiState } from './types';
 
 export const ME_POLL_MS = 5000;
 /** The leader sends at most ~10 updates a second (coalesced: the newest state wins). */
@@ -29,6 +31,8 @@ const STREAM_RETRY_MS = 60000;
 const STREAM_RETRY_MAX_MS = 10 * 60000;
 const POLL_WAIT_S = 25;
 const POLL_BACKOFF_MAX_MS = 30000;
+/** Follower: how often the hero trailer's clock is compared with the leader's. */
+const DRIFT_CHECK_MS = 2000;
 const ME_FAIL_MAX_MS = 60000;
 const STORE_PREFIX = 'fullui-together:';
 
@@ -41,6 +45,8 @@ export interface TogetherHost {
   owning(): boolean;
   /** Following started or stopped (or the party changed): Home must come from a different source. */
   onFollowChange(): void;
+  /** Show a FullUI page the way FullUI's own tabs do (follower replay). */
+  follow(kind: RouteKind, q: string): void;
 }
 
 export interface Together {
@@ -62,6 +68,8 @@ export interface Together {
   latest(): { state: UiState; seq: number; at: number } | null;
   /** The route or the page changed (main.ts calls this on every sync and after a page is mounted). */
   changed(): void;
+  /** A FullUI page was just mounted. */
+  mounted(): void;
 }
 
 function currentUid(): string {
@@ -116,6 +124,7 @@ export function createTogether(host: TogetherHost): Together {
     writeStopped(currentUid(), me.groupId, stopped);
     render();
     setReceiving(following(), false);
+    updateMirroring();
     host.onFollowChange();
   });
 
@@ -162,6 +171,7 @@ export function createTogether(host: TogetherHost): Together {
     const newGroup = wasGroup !== (me && me.groupId);
     setLeading(role() === 'leader', newGroup);
     setReceiving(following(), newGroup);
+    updateMirroring();
     if (was !== now) host.onFollowChange();
   }
 
@@ -328,9 +338,46 @@ export function createTogether(host: TogetherHost): Together {
     }
   }
 
-  /** A newer leader state arrived (replayed on screen by the follower code). */
+  // ---- follower: replay ------------------------------------------------------------------------
+  const replay = createReplay({ root: host.root, owning: host.owning, follow: host.follow });
+  /** The newest state could not be shown yet (in the player, or a page change is under way). */
+  let pending = false;
+  let driftT: ReturnType<typeof setInterval> | undefined;
+  const mirroring = () => following() && receiving;
+
+  function updateMirroring(): void {
+    const on = mirroring();
+    setPassiveHover(on);
+    if (on && driftT === undefined) driftT = setInterval(driftCheck, DRIFT_CHECK_MS);
+    if (!on) {
+      if (driftT !== undefined) clearInterval(driftT);
+      driftT = undefined;
+      replay.cancel();
+      pending = false;
+    }
+  }
+
+  function driftCheck(): void {
+    try {
+      if (!mirroring() || !latest || !host.owning() || nativePlayerPresent()) return;
+      if (latest.state.hero && latest.state.hero.state === 'playing') replay.applyHero(latest.state, latest.at);
+    } catch {
+      /* never throw from a timer */
+    }
+  }
+
+  function replayLatest(): void {
+    if (!mirroring() || !latest) return;
+    try {
+      pending = !replay.apply(latest);
+    } catch {
+      pending = false; // a replay problem must never break the follower's own use
+    }
+  }
+
+  /** A newer leader state arrived. */
   function onLeaderState(): void {
-    /* replay: see item 4 */
+    replayLatest();
   }
 
   // ---- leader: share the screen ----------------------------------------------------------------
@@ -515,6 +562,14 @@ export function createTogether(host: TogetherHost): Together {
     },
     leaderName,
     latest: () => latest,
-    changed: () => markDirty(),
+    changed: () => {
+      markDirty();
+      // the follower left the player (or a page change finished): show the newest state now
+      if (pending && !nativePlayerPresent()) replayLatest();
+    },
+    mounted: () => {
+      markDirty();
+      if (mirroring() && latest) requestAnimationFrame(() => replayLatest());
+    },
   };
 }
