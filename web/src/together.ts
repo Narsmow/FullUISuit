@@ -3,14 +3,15 @@
 // Everything here is optional and fails silently: an old server (404 on Together/Me), a network blip or a proxy that buffers
 // the event stream must never break normal use. With no party the only traffic is one small GET Together/Me every 5 s while
 // signed in and the tab is visible.
-import { ApiError, api, client, sessionKey } from './api';
+import { ApiError, api, authHeaders, client, fullUiUrl, sessionKey } from './api';
 import { h, icon, ICONS, MIRROR_EVENT } from './dom';
 import { t } from './i18n';
 import { captureState, stateKey } from './mirror';
 import { nativePlayerPresent } from './nativePlayer';
 import { toast } from './store';
 import { openSyncMenu } from './syncMenu';
-import type { TogetherMe, UiState } from './types';
+import { SseParser } from './sse';
+import type { TogetherMe, TogetherState, UiState } from './types';
 
 export const ME_POLL_MS = 5000;
 /** The leader sends at most ~10 updates a second (coalesced: the newest state wins). */
@@ -20,6 +21,14 @@ const LEADER_TICK_MS = 500;
 /** Leader: resend the trailer clock when it is this far from what followers predict. */
 const HERO_DRIFT_S = 1.5;
 const SEND_RETRY_MS = 2000;
+/** Follower: no byte at all (not even the 15 s keepalive) for this long means the stream is dead or buffered. */
+export const STREAM_IDLE_MS = 35000;
+/** Follower: the server sends the snapshot at once; without it by then, long-poll alongside the stream. */
+const STREAM_FIRST_MS = 3000;
+const STREAM_RETRY_MS = 60000;
+const STREAM_RETRY_MAX_MS = 10 * 60000;
+const POLL_WAIT_S = 25;
+const POLL_BACKOFF_MAX_MS = 30000;
 const ME_FAIL_MAX_MS = 60000;
 const STORE_PREFIX = 'fullui-together:';
 
@@ -49,6 +58,8 @@ export interface Together {
   /** Together/Home failed: fall back to the viewer's own Home and re-check the party. */
   homeFailed(): void;
   leaderName(): string;
+  /** The leader's newest screen state (followers), with performance.now() when it arrived. */
+  latest(): { state: UiState; seq: number; at: number } | null;
   /** The route or the page changed (main.ts calls this on every sync and after a page is mounted). */
   changed(): void;
 }
@@ -104,6 +115,7 @@ export function createTogether(host: TogetherHost): Together {
     stopped = !stopped;
     writeStopped(currentUid(), me.groupId, stopped);
     render();
+    setReceiving(following(), false);
     host.onFollowChange();
   });
 
@@ -147,8 +159,178 @@ export function createTogether(host: TogetherHost): Together {
     stopped = !!(me && !me.isLeader && me.groupId && readStopped(currentUid(), me.groupId));
     render();
     const now = following() ? 'f:' + (me && me.groupId) : role();
-    setLeading(role() === 'leader', wasGroup !== (me && me.groupId));
+    const newGroup = wasGroup !== (me && me.groupId);
+    setLeading(role() === 'leader', newGroup);
+    setReceiving(following(), newGroup);
     if (was !== now) host.onFollowChange();
+  }
+
+  function recheck(): void {
+    clearTimeout(timer);
+    timer = undefined;
+    void poll();
+  }
+
+  // ---- follower: receive the leader's screen ------------------------------------------------------
+  // Preferred: the event stream, read with fetch() and the normal auth header. Fallback: the long-poll, used while the stream
+  // is failing, closed or silent (a proxy that buffers), with the stream retried now and then.
+  let receiving = false;
+  let recvGen = 0;
+  let lastSeq = 0;
+  let latest: { state: UiState; seq: number; at: number } | null = null;
+  let streamCtl: AbortController | null = null;
+  let streamRetryT: ReturnType<typeof setTimeout> | undefined;
+  let streamRetryMs = STREAM_RETRY_MS;
+  let polling = false;
+  let pollCtl: AbortController | null = null;
+
+  function setReceiving(on: boolean, newGroup: boolean): void {
+    if (newGroup) {
+      lastSeq = 0;
+      latest = null;
+    }
+    if (on === receiving && !newGroup) return;
+    receiving = on;
+    recvGen++;
+    streamCtl?.abort();
+    streamCtl = null;
+    pollCtl?.abort();
+    pollCtl = null;
+    polling = false;
+    clearTimeout(streamRetryT);
+    streamRetryT = undefined;
+    streamRetryMs = STREAM_RETRY_MS;
+    if (on) void runStream(recvGen);
+  }
+
+  function receive(d: TogetherState | undefined, fresh = false): void {
+    if (!d || typeof d.seq !== 'number' || !isFinite(d.seq)) return;
+    // a fresh stream starting lower than what we have means the server restarted: start over
+    if (fresh && d.seq < lastSeq) lastSeq = 0;
+    if (d.seq <= lastSeq) return;
+    lastSeq = d.seq;
+    if (me && typeof d.leaderName === 'string' && d.leaderName && d.leaderName !== me.leaderName) {
+      me = { ...me, leaderName: d.leaderName };
+      render();
+    }
+    if (d.state && typeof d.state === 'object') {
+      latest = { state: d.state, seq: d.seq, at: performance.now() };
+      onLeaderState();
+    }
+  }
+
+  async function runStream(my: number): Promise<void> {
+    const ctl = new AbortController();
+    streamCtl = ctl;
+    let idleT: ReturnType<typeof setTimeout> | undefined;
+    const idle = () => {
+      clearTimeout(idleT);
+      idleT = setTimeout(() => ctl.abort(), STREAM_IDLE_MS);
+    };
+    // the snapshot comes first and at once; if it does not, follow through the long-poll meanwhile
+    const firstT = setTimeout(() => {
+      if (my === recvGen) startPoll(my);
+    }, STREAM_FIRST_MS);
+    let gotEvent = false;
+    idle();
+    try {
+      const res = await fetch(fullUiUrl('Together/Stream'), {
+        headers: { ...authHeaders(), Accept: 'text/event-stream' },
+        signal: ctl.signal,
+        cache: 'no-store',
+      });
+      if (my !== recvGen) return;
+      if (res.status === 409 || res.status === 401) {
+        recheck(); // not in the party (any more)
+        return;
+      }
+      if (!res.ok || !res.body || !(res.headers.get('content-type') || '').includes('text/event-stream')) throw new Error('no stream');
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      const parser = new SseParser();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done || my !== recvGen) break;
+        idle(); // any byte counts, the keepalive comment included
+        for (const ev of parser.push(dec.decode(value, { stream: true }))) {
+          if (ev.event !== 'state') continue;
+          let d: TogetherState | undefined;
+          try {
+            d = JSON.parse(ev.data) as TogetherState;
+          } catch {
+            continue;
+          }
+          const first = !gotEvent;
+          if (first) {
+            gotEvent = true;
+            stopPoll(); // the stream works: no long-poll needed
+            streamRetryMs = STREAM_RETRY_MS;
+          }
+          receive(d, first);
+        }
+      }
+    } catch {
+      /* failed, aborted or cut: fall back below */
+    } finally {
+      clearTimeout(idleT);
+      clearTimeout(firstT);
+      if (streamCtl === ctl) streamCtl = null;
+      try {
+        ctl.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (my !== recvGen || !receiving) return;
+    // the stream ended (the party may have ended: ask) or failed: long-poll now, and try the stream again later
+    if (gotEvent) recheck();
+    startPoll(my);
+    clearTimeout(streamRetryT);
+    streamRetryT = setTimeout(() => {
+      if (my === recvGen && receiving) void runStream(my);
+    }, streamRetryMs);
+    if (!gotEvent) streamRetryMs = Math.min(STREAM_RETRY_MAX_MS, streamRetryMs * 2);
+  }
+
+  function stopPoll(): void {
+    polling = false;
+    pollCtl?.abort();
+    pollCtl = null;
+  }
+
+  function startPoll(my: number): void {
+    if (polling || my !== recvGen) return;
+    polling = true;
+    void pollLoop(my);
+  }
+
+  async function pollLoop(my: number): Promise<void> {
+    let backoff = 1000;
+    while (polling && my === recvGen) {
+      const ctl = new AbortController();
+      pollCtl = ctl;
+      try {
+        const d = await api.togetherPoll(lastSeq, POLL_WAIT_S, ctl.signal);
+        if (!polling || my !== recvGen) return;
+        backoff = 1000;
+        receive(d); // undefined = 204: nothing new, ask again
+      } catch (e) {
+        if (!polling || my !== recvGen) return;
+        const status = e instanceof ApiError ? e.status : 0;
+        if (status === 409 || status === 401 || status === 404) {
+          polling = false;
+          recheck();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, backoff));
+        backoff = Math.min(POLL_BACKOFF_MAX_MS, backoff * 2);
+      }
+    }
+  }
+
+  /** A newer leader state arrived (replayed on screen by the follower code). */
+  function onLeaderState(): void {
+    /* replay: see item 4 */
   }
 
   // ---- leader: share the screen ----------------------------------------------------------------
@@ -332,6 +514,7 @@ export function createTogether(host: TogetherHost): Together {
       if (me && me.groupId) homeBroken = me.groupId;
     },
     leaderName,
+    latest: () => latest,
     changed: () => markDirty(),
   };
 }

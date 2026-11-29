@@ -2282,3 +2282,80 @@ describe('watch party: opening jellyfin-web\'s own SyncPlay menu from FullUI', (
     noConsoleErrors();
   });
 });
+
+describe('watch party: a follower receives the leader\'s screen', () => {
+  const statePolls = (user = G('u2')) => mock.callsTo('GET', 'Together/State').filter((c) => c.user === user);
+  const sinceOf = (c: { query?: string }) => Number(new URLSearchParams(c.query || '').get('since'));
+  const scrollLeader = (p: Page, y: number) => p.evaluate((v) => (document.getElementById('fullui-root')!.scrollTop = v), y);
+
+  it('reads the event stream with fetch() and the auth header; when it is cut, long-polls from the last seq it got', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    const call = mock.callsTo('GET', 'Together/Stream').find((c) => c.user === G('u2'))!;
+    expect(call.auth).toBe('MediaBrowser Token="tok2"'); // a header, never a token in the URL
+    expect(call.query).toBe('');
+    await scrollLeader(leader, 400);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(1);
+    await leader.waitForTimeout(400);
+    expect(statePolls()).toEqual([]); // the stream works: no long-poll at all
+    const seq = mock.partySeq;
+    mock.streamMode = 'close';
+    mock.wake(); // the server ends the stream
+    await expect.poll(() => statePolls().length).toBeGreaterThan(0);
+    expect(sinceOf(statePolls()[0])).toBe(seq); // everything the stream carried was taken in
+    noConsoleErrors();
+  });
+
+  it('a stream that fails (500) falls back to the long-poll, which follows every new state', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    mock.streamMode = 'fail';
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(0);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => statePolls().length).toBeGreaterThan(1);
+    // the late joiner's first poll (since=0) is answered at once with the snapshot; the next one waits from there
+    expect(sinceOf(statePolls()[0])).toBe(0);
+    await expect.poll(() => sinceOf(statePolls().slice(-1)[0])).toBe(mock.partySeq);
+    await scrollLeader(leader, 600);
+    await expect.poll(() => mock.partySeq).toBeGreaterThan(sinceOf(statePolls().slice(-1)[0]));
+    await expect.poll(() => sinceOf(statePolls().slice(-1)[0])).toBe(mock.partySeq);
+    noConsoleErrors(/500/);
+  });
+
+  it('a stream that never sends a byte (a buffering proxy) is backed up by the long-poll within seconds', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    mock.streamMode = 'silent';
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await expect.poll(() => statePolls().length, { timeout: 5000 }).toBeGreaterThan(0);
+    noConsoleErrors();
+  });
+
+  it('Stop following closes the channel; the leader\'s own browser never listens', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    await follower.click('.fui-party-btn:has-text("Stop following")');
+    await expect.poll(() => mock.streamsOpen).toBe(0);
+    const recv = () =>
+      mock.calls.filter((c) => c.user === G('u2') && c.method === 'GET' && (c.path === 'Together/State' || c.path === 'Together/Stream')).length;
+    const n = recv();
+    await scrollLeader(leader, 500);
+    await follower.waitForTimeout(800);
+    expect(recv()).toBe(n);
+    expect(mock.callsTo('GET', 'Together/Stream').filter((c) => c.user === G('u1'))).toEqual([]);
+    expect(statePolls(G('u1'))).toEqual([]);
+    noConsoleErrors();
+  });
+});
