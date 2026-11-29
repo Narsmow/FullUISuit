@@ -29,6 +29,9 @@ Review the diff and commit it with the change.
 | `notifications.json` | GET `Notifications` |
 | `events-request.json`, `events-response.json` | POST `Events` |
 | `admin-metrics.json`, `admin-health.json` | GET `Admin/Metrics`, GET `Admin/Health` |
+| `together-me.json` | GET `Together/Me` (a follower in a SyncPlay group the household viewer leads) |
+| `together-state.json` | GET `Together/State` (the snapshot after the leader's first POST of the contract's `UiState`) |
+| `together-home.json` | GET `Together/Home` (the viewer's Home mirrored for a follower who may not see Interstellar and Parasite: `placeholder: true` cards, the follower's own per-person fields) |
 | `error-problem-4xx.json`, `error-problem-5xx.json` | RFC 7807 bodies (Home/Rate/MyList/Item/MyServer routes) |
 | `error-message-4xx.json`, `error-message-5xx.json` | `{ "message" }` bodies (all other routes) |
 

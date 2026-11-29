@@ -124,6 +124,15 @@ public sealed class DependencyInjectionTests : IDisposable
     }
 
     [Fact]
+    public void WatchParty_UsesJellyfinSyncPlay_AndKeepsOneSharedPartyStore()
+    {
+        using var sp = Build();
+        Assert.IsType<Together.JellyfinSyncPlayGroups>(sp.GetRequiredService<Together.ISyncPlayGroups>());
+        Assert.Same(sp.GetRequiredService<Together.PartyStore>(), sp.GetRequiredService<Together.PartyStore>());
+        Assert.NotNull(ActivatorUtilities.CreateInstance<TogetherController>(sp));
+    }
+
+    [Fact]
     public void HomeServiceIsASingleton_SoItsCacheIsShared()
     {
         using var sp = Build();
@@ -180,6 +189,25 @@ public class AuthorizationTests
             var match = Actions().Single(a => a.Action.GetCustomAttributes<HttpMethodAttribute>().Any(h => h.Template == route));
             Assert.Equal("RequiresElevation", Policy(match.Controller, match.Action));
         }
+    }
+
+    [Fact]
+    public void WatchPartyEndpoints_NeedASignedInUser_AndTakeNoUserOrGroupFromTheClient()
+    {
+        var c = typeof(TogetherController);
+        var auth = c.GetCustomAttributes<AuthorizeAttribute>(true).ToList();
+        Assert.NotEmpty(auth);
+        Assert.All(auth, a => Assert.Null(a.Policy)); // any signed-in user, not admin-only
+        var actions = c.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            .Where(m => m.GetCustomAttributes<HttpMethodAttribute>(true).Any()).ToList();
+        Assert.Equal(new[] { "GetState", "Home", "Me", "PostState", "Stream" }, actions.Select(m => m.Name).OrderBy(n => n));
+        Assert.All(actions, m => Assert.Empty(m.GetCustomAttributes<AllowAnonymousAttribute>(true)));
+        Assert.All(actions.SelectMany(m => m.GetParameters()), p =>
+        {
+            Assert.DoesNotContain("user", p.Name!, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("group", p.Name!, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Equal("FullUI/Together", c.GetCustomAttribute<RouteAttribute>()!.Template);
     }
 
     [Fact]
