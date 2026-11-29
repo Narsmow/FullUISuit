@@ -30,7 +30,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000001000000000000000000000001",
@@ -58,7 +59,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000002000000000000000000000001",
@@ -88,7 +90,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000020000000000000000000000001",
@@ -119,7 +122,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000007000000000000000000000001",
@@ -147,7 +151,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000001f000000000000000000000001",
@@ -179,7 +184,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000026000000000000000000000001",
@@ -209,7 +215,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000005000000000000000000000001",
@@ -239,7 +246,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000006000000000000000000000001",
@@ -269,7 +277,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000003000000000000000000000001",
@@ -297,7 +306,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000019000000000000000000000001",
@@ -327,7 +337,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000004000000000000000000000001",
@@ -357,7 +368,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     }
   ]
 }

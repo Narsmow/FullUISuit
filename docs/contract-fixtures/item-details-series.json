@@ -30,7 +30,8 @@
     "matchPercent": 78,
     "reason": "Pick up where you left off",
     "seriesLabel": "S2:E5",
-    "minutesLeft": 32
+    "minutesLeft": 32,
+    "placeholder": false
   },
   "tagline": null,
   "seasons": [
@@ -358,7 +359,8 @@
       "matchPercent": 69,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000017000000000000000000000001",
@@ -388,7 +390,8 @@
       "matchPercent": 99,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000007000000000000000000000001",
@@ -416,7 +419,8 @@
       "matchPercent": 52,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000000a000000000000000000000001",
@@ -447,7 +451,8 @@
       "matchPercent": 95,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000008000000000000000000000001",
@@ -478,7 +483,8 @@
       "matchPercent": 82,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000022000000000000000000000001",
@@ -508,7 +514,8 @@
       "matchPercent": 39,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000025000000000000000000000001",
@@ -539,7 +546,8 @@
       "matchPercent": 31,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000000c000000000000000000000001",
@@ -566,7 +574,8 @@
       "matchPercent": 18,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000019000000000000000000000001",
@@ -596,7 +605,8 @@
       "matchPercent": 35,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000000d000000000000000000000001",
@@ -625,7 +635,8 @@
       "matchPercent": 27,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000018000000000000000000000001",
@@ -655,7 +666,8 @@
       "matchPercent": 82,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000013000000000000000000000001",
@@ -683,7 +695,8 @@
       "matchPercent": 61,
       "reason": "Similar to Severance",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     }
   ]
 }

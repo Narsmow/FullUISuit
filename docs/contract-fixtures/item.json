@@ -28,5 +28,6 @@
   "matchPercent": 82,
   "reason": "Pick up where you left off",
   "seriesLabel": null,
-  "minutesLeft": 98
+  "minutesLeft": 98,
+  "placeholder": false
 }

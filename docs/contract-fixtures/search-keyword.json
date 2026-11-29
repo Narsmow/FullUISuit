@@ -30,7 +30,8 @@
       "matchPercent": null,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     }
   ]
 }

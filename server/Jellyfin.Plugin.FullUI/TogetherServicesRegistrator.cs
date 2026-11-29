@@ -12,5 +12,7 @@ public class TogetherServicesRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.TryAddSingleton<ISyncPlayGroups, JellyfinSyncPlayGroups>();
+        serviceCollection.AddSingleton<PartyStore>();
+        serviceCollection.AddSingleton<MirroredHome>();
     }
 }
