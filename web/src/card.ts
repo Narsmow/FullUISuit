@@ -257,7 +257,20 @@ function buildInfo(card: ItemCard): HTMLElement {
   );
 }
 
+/**
+ * A blank slot of a mirrored watch-party Home: a title this viewer may not see. Same size as a real card so positions line
+ * up with the leader's screen, but no image, no text, no events and nothing focusable.
+ */
+export function placeholderCard(raw: Pick<ItemCard, 'id' | 'rank'>, variant: 'landscape' | 'top10' = 'landscape'): HTMLElement {
+  const top10 = variant === 'top10';
+  const root = h('div', { class: 'fui-card fui-placeholder' + (top10 ? ' top10' : ''), 'aria-hidden': 'true', data: { id: raw.id } });
+  if (top10 && raw.rank) root.appendChild(h('span', { class: 'fui-rank', text: String(raw.rank) }));
+  root.appendChild(h('div', { class: 'fui-art' }));
+  return root;
+}
+
 export function createCard(raw: ItemCard, variant: 'landscape' | 'top10' = 'landscape'): HTMLElement {
+  if (raw.placeholder) return placeholderCard(raw, variant);
   const card = canonItem(raw);
   const base = serverBase();
   const top10 = variant === 'top10';

@@ -100,6 +100,16 @@ export const EN = {
   'hero.unmuteTitle': 'Unmute',
   'hero.trailer': 'Trailer',
 
+  // ---- watch party ----
+  'together.leading': "Watch party · you're leading",
+  'together.following': 'Watch party · following {name}',
+  'together.notFollowing': 'Watch party · {name} is leading',
+  'together.stop': 'Stop following',
+  'together.follow': 'Follow again',
+  'together.paused': "You're browsing on your own",
+  'together.resume': 'Follow {name} again',
+  'together.host': 'the host',
+
   // ---- time ----
   'time.justNow': 'just now',
   'time.h': '{h}h',

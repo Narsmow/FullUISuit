@@ -5,6 +5,15 @@
 // Any id missing here falls back to English (i18n.ts), so a partial table is safe.
 export const LOCALES: Record<string, Record<string, string>> = {
   es: {
+    // watch party (machine-assisted)
+    "together.leading": "Fiesta de visionado · tú diriges",
+    "together.following": "Fiesta de visionado · siguiendo a {name}",
+    "together.notFollowing": "Fiesta de visionado · dirige {name}",
+    "together.stop": "Dejar de seguir",
+    "together.follow": "Volver a seguir",
+    "together.paused": "Estás navegando por tu cuenta",
+    "together.resume": "Seguir a {name} otra vez",
+    "together.host": "el anfitrión",
     'nav.home': 'Inicio',
     'nav.shows': 'Series',
     'nav.movies': 'Películas',
@@ -114,6 +123,15 @@ export const LOCALES: Record<string, Record<string, string>> = {
     'assist.region': 'Atajos de reproducción',
   },
   fr: {
+    // watch party (machine-assisted)
+    "together.leading": "Soirée ciné · vous menez",
+    "together.following": "Soirée ciné · vous suivez {name}",
+    "together.notFollowing": "Soirée ciné · {name} mène",
+    "together.stop": "Ne plus suivre",
+    "together.follow": "Suivre à nouveau",
+    "together.paused": "Vous naviguez seul",
+    "together.resume": "Suivre {name} à nouveau",
+    "together.host": "l'hôte",
     'nav.home': 'Accueil',
     'nav.shows': 'Séries',
     'nav.movies': 'Films',
@@ -223,6 +241,15 @@ export const LOCALES: Record<string, Record<string, string>> = {
     'assist.region': 'Raccourcis de lecture',
   },
   de: {
+    // watch party (machine-assisted)
+    "together.leading": "Watchparty · du leitest",
+    "together.following": "Watchparty · du folgst {name}",
+    "together.notFollowing": "Watchparty · {name} leitet",
+    "together.stop": "Nicht mehr folgen",
+    "together.follow": "Wieder folgen",
+    "together.paused": "Du stöberst gerade selbst",
+    "together.resume": "{name} wieder folgen",
+    "together.host": "der Gastgeber",
     'nav.home': 'Start',
     'nav.shows': 'Serien',
     'nav.movies': 'Filme',

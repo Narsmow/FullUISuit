@@ -1374,3 +1374,53 @@ button.fui-qchip {
     animation: none !important;
   }
 }
+
+/* ---- watch party ---- */
+.fui-placeholder {
+  pointer-events: none;
+}
+.fui-placeholder .fui-art {
+  background: var(--fui-surface);
+}
+.fui-party {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  max-width: 28em;
+  padding: 0.25em 0.4em 0.25em 0.7em;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 1em;
+  font-size: 0.8em;
+  color: #fff;
+  white-space: nowrap;
+}
+.fui-party-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fui-party-dot {
+  flex: none;
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  background: var(--fullui-accent);
+}
+.fui-party-btn {
+  flex: none;
+  padding: 0.2em 0.7em;
+  border: 0;
+  border-radius: 0.8em;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.fui-party-btn:hover,
+.fui-party-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.3);
+}
+@media (max-width: 699px) {
+  .fui-party {
+    max-width: 60vw;
+  }
+}

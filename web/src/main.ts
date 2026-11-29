@@ -11,6 +11,7 @@ import { isSyncPlayMessage, nativePlayerPresent } from './nativePlayer';
 import { installSpatial } from './spatial';
 import { resetStore, setNavigator, setOnMutate, setToast } from './store';
 import { setTrailersEnabled, stopTrailer } from './trailer';
+import { createTogether } from './together';
 import type { HomeResponse, PluginStatus, Route, RouteKind } from './types';
 import { parseRoute, routeHash, rowHasContent } from './util';
 
@@ -24,6 +25,8 @@ const WATCH_MS = 400;
 const STATUS_WAIT_MS = 1500;
 const BOOT_POLL_MS = 300;
 const BOOT_POLL_MAX_MS = 120000;
+/** Pages drawn from the Home payload (a watch-party follower sees the leader's rows on these). */
+const HOME_BASED = new Set<RouteKind>(['home', 'shows', 'movies', 'row', 'search']);
 
 declare global {
   interface Window {
@@ -42,6 +45,20 @@ function start(): void {
     onGo: (kind) => go(kind),
   });
   const main = h('main', { class: 'fui-main', id: 'fullui-main' });
+  // Watch party (SyncPlay screen mirroring): off and silent unless the server says this session is in a group.
+  const together = createTogether({
+    onFollowChange: () => {
+      home = null;
+      // deferred: this can be reached from inside sync()
+      setTimeout(() => {
+        if (owning && HOME_BASED.has(current.kind)) {
+          renderedKey = null;
+          sync(true);
+        }
+      }, 0);
+    },
+  });
+  nav.el.querySelector('.fui-nav-right')?.prepend(together.chip);
   const toast = h('div', { class: 'fui-toast fui-hidden', role: 'status', 'aria-live': 'polite' });
   const root = h('div', { id: 'fullui-root', class: 'fui-root fui-hidden' }, nav.el, main, toast);
   document.body.appendChild(root);
@@ -53,7 +70,7 @@ function start(): void {
   let current: Route = { kind: 'native', q: '' };
   // Fail-safe skip-intro / next-episode helper for the native player; only runs when Status says so.
   const assist = createPlayerAssist({ isEnabled: () => !!status && status.playerAssistEnabled !== false });
-  let home: { data: HomeResponse; at: number; session: string } | null = null;
+  let home: { data: HomeResponse; at: number; session: string; party: string } | null = null;
   let homeFailedAt = 0;
   let serverName = '';
   let status: PluginStatus | null = null;
@@ -138,6 +155,7 @@ function start(): void {
   }
 
   function checkSession(): void {
+    together.check();
     const k = sessionKey();
     if (k === lastSession) return;
     lastSession = k;
@@ -231,11 +249,25 @@ function start(): void {
 
   async function getHome(force = false): Promise<HomeResponse> {
     const sk = sessionKey();
-    if (!force && home && home.session === sk && Date.now() - home.at < HOME_TTL_MS) return home.data;
-    const data = await api.home();
+    let party = together.homeKey();
+    if (!force && home && home.session === sk && home.party === party && Date.now() - home.at < HOME_TTL_MS) return home.data;
+    let data: HomeResponse | undefined;
+    if (party) {
+      // A follower sees the leader's rows (titles they may not see are blank placeholders); on any failure, their own Home.
+      try {
+        data = await api.togetherHome();
+        if (!data || !Array.isArray(data.rows) || !data.rows.some(rowHasContent)) throw new ApiError(0, 'bad party home');
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) throw e;
+        together.homeFailed();
+        party = '';
+        data = undefined;
+      }
+    }
+    if (!data) data = await api.home();
     if (!data || !Array.isArray(data.rows)) throw new ApiError(0, 'bad home payload');
     if (sk !== sessionKey()) throw new ApiError(401, 'session changed'); // never cache/show another user's rows
-    home = { data, at: Date.now(), session: sk };
+    home = { data, at: Date.now(), session: sk, party };
     brand(data.serverName, data.accentColor);
     return data;
   }

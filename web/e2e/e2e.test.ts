@@ -3,7 +3,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { G, Mock, YT_STUB } from './mock-server';
+import { G, Mock, YT_STUB, type PartyOpts } from './mock-server';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = join(here, '..', 'e2e-artifacts');
@@ -31,9 +31,12 @@ afterAll(async () => {
   await browser?.close();
   await mock.stop();
 });
+/** Extra browser contexts (other users in a watch party), closed after each test. */
+const extraCtx: BrowserContext[] = [];
 afterEach(async () => {
   await ctx?.close();
   ctx = null;
+  await Promise.all(extraCtx.splice(0).map((c) => c.close()));
 });
 
 interface Opts {
@@ -58,6 +61,9 @@ interface Opts {
 }
 
 async function open(o: Opts = {}): Promise<Page> {
+  // a test that opens twice must not leave the first browser polling the mock in the background
+  await ctx?.close();
+  ctx = null;
   mock.reset();
   mock.base = o.base ?? '';
   mock.experimental = !!o.experimental;
@@ -65,7 +71,21 @@ async function open(o: Opts = {}): Promise<Page> {
   mock.lang = o.lang ?? 'en';
   o.setup?.(mock);
   errors = [];
-  ctx = await browser.newContext({
+  const made = await newPage(o);
+  ctx = made.context;
+  return made.page;
+}
+
+/** Another signed-in browser (a second person) on the same mock server; does not reset the mock. */
+async function openAs(token: string, o: Opts = {}): Promise<Page> {
+  mock.token = token;
+  const made = await newPage(o);
+  extraCtx.push(made.context);
+  return made.page;
+}
+
+async function newPage(o: Opts): Promise<{ context: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext({
     viewport: { width: o.width ?? (o.mobile ? 390 : 1280), height: o.height ?? (o.mobile ? 844 : 800) },
     hasTouch: !!o.mobile,
     isMobile: !!o.mobile,
@@ -82,7 +102,7 @@ async function open(o: Opts = {}): Promise<Page> {
   });
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   await page.goto(mock.origin + mock.base + '/' + (o.hash ? '#' + o.hash.replace(/^#/, '') : ''));
-  return page;
+  return { context: ctx, page };
 }
 
 function noConsoleErrors(allow?: RegExp): void {
@@ -1876,7 +1896,7 @@ describe('only known endpoints are called (new server endpoints are feature-dete
     await page.click('.fui-tab[data-kind="myserver"]');
     await page.waitForSelector('.fui-page-myserver');
     await page.waitForTimeout(500);
-    const known = /^(Status|Home|MyServer|Notifications|Search\?q=.*|Rate|MyList|Vote|Notifications\/Read|Item\/.*)$/;
+    const known = /^(Status|Home|MyServer|Notifications|Search\?q=.*|Rate|MyList|Vote|Notifications\/Read|Item\/.*|Together\/Me)$/;
     expect(mock.calls.map((c) => c.path).filter((p) => !known.test(p))).toEqual([]);
   });
 });
@@ -1984,5 +2004,96 @@ describe('watch together: SyncPlay followers are never stuck behind FullUI', () 
     });
     expect(display.d).toBe('none');
     expect(display.pages).not.toBe('none');
+  });
+});
+
+/** A fresh mock with these tokens in one SyncPlay group (leader first); pages are then opened with openAs(). */
+async function party(o: PartyOpts = {}): Promise<void> {
+  await ctx?.close();
+  ctx = null;
+  mock.reset();
+  errors = [];
+  mock.joinParty(o);
+}
+
+describe('watch party: party detection, chip and placeholders', () => {
+  const together = () => mock.calls.filter((c) => c.path.startsWith('Together/'));
+
+  it('no party: one cheap Me check, no chip, no other watch-party call', async () => {
+    const page = await open();
+    await homeReady(page);
+    await expect.poll(() => mock.callsTo('GET', 'Together/Me').length).toBeGreaterThan(0);
+    expect(await page.locator('.fui-party').isVisible()).toBe(false);
+    expect(together().every((c) => c.path === 'Together/Me')).toBe(true);
+    noConsoleErrors();
+  });
+
+  it('an older server (404 on Me) shows no chip and makes no further watch-party calls', async () => {
+    const page = await open({ setup: (m) => (m.togetherMissing = true) });
+    await homeReady(page);
+    await expect.poll(() => mock.callsTo('GET', 'Together/Me').length).toBe(1);
+    await page.waitForTimeout(5600); // longer than the 5 s party check
+    expect(together().length).toBe(1);
+    expect(await page.locator('.fui-party').isVisible()).toBe(false);
+    noConsoleErrors(/404/);
+  });
+
+  it('the leader sees "you\'re leading"; a follower sees who they follow, and Stop following is remembered', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await leader.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await leader.locator('.fui-party-text').textContent()).toBe("Watch party · you're leading");
+    expect(await leader.locator('.fui-party-btn').isVisible()).toBe(false);
+
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await follower.locator('.fui-party-text').textContent()).toBe('Watch party · following Sam');
+    // a follower's Home is the leader's rows (Together/Home), not their own
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for You")');
+    expect(await follower.locator('.fui-row-title:has-text("Top Picks for Alex")').count()).toBe(0);
+
+    await follower.click('.fui-party-btn:has-text("Stop following")');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    expect(await follower.locator('.fui-party-text').textContent()).toBe('Watch party · Sam is leading');
+    // remembered per user per group: a reload keeps it
+    await follower.reload();
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    expect(await follower.locator('.fui-party-btn').textContent()).toBe('Follow again');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    await follower.click('.fui-party-btn:has-text("Follow again")');
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for You")');
+    noConsoleErrors();
+  });
+
+  it('a placeholder card is a blank, same-size slot that is never focusable', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('[data-row-id="toppicks"] .fui-card.fui-placeholder');
+    const ph = follower.locator('[data-row-id="toppicks"] .fui-placeholder').first();
+    expect(await ph.getAttribute('aria-hidden')).toBe('true');
+    expect(await ph.locator('img, [tabindex], button, a').count()).toBe(0);
+    expect((await ph.textContent())?.trim()).toBe('');
+    const [a, b] = await follower.evaluate(() => {
+      const row = document.querySelector('[data-row-id="toppicks"]')!;
+      const real = row.querySelector('.fui-card:not(.fui-placeholder) .fui-art')!.getBoundingClientRect();
+      const blank = row.querySelector('.fui-placeholder .fui-art')!.getBoundingClientRect();
+      return [
+        [Math.round(real.width), Math.round(real.height)],
+        [Math.round(blank.width), Math.round(blank.height)],
+      ];
+    });
+    expect(b).toEqual(a);
+    // keyboard: arrows and Tab walk over it
+    await follower.locator('[data-row-id="toppicks"] .fui-art[role="button"]').first().focus();
+    for (let i = 0; i < 3; i++) {
+      await follower.keyboard.press('ArrowRight');
+      expect(await follower.evaluate(() => !!document.activeElement?.closest('.fui-placeholder'))).toBe(false);
+    }
+    for (let i = 0; i < 6; i++) {
+      await follower.keyboard.press('Tab');
+      expect(await follower.evaluate(() => !!document.activeElement?.closest('.fui-placeholder'))).toBe(false);
+    }
+    noConsoleErrors();
   });
 });

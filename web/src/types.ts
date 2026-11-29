@@ -27,6 +27,8 @@ export interface ItemCard {
   seriesLabel?: string | null;
   /** Minutes left for resumable titles. */
   minutesLeft?: number | null;
+  /** A blank slot in a mirrored watch-party Home (a title this viewer may not see). False/absent otherwise. */
+  placeholder?: boolean;
 }
 
 export interface ComingSoonCard {
@@ -100,4 +102,33 @@ export type RouteKind = 'home' | 'shows' | 'movies' | 'myserver' | 'search' | 'r
 export interface Route {
   kind: RouteKind;
   q: string;
+}
+
+// ---- watch party (docs/api-contract.md "Watch party") ----
+export interface TogetherMe {
+  inParty: boolean;
+  groupId?: string | null;
+  groupName?: string | null;
+  leaderName?: string | null;
+  isLeader: boolean;
+  members: string[];
+}
+
+export interface TogetherState {
+  seq: number;
+  leaderName?: string | null;
+  state: UiState | null;
+}
+
+/** What the leader's screen looks like; written by the leader's client, replayed by followers. */
+export interface UiState {
+  at?: number;
+  route?: { kind: RouteKind; q?: string; hash?: string };
+  /** Page scroll as an anchor: the row nearest the top + a fraction of its height; y = fraction of the scroll range. */
+  scroll?: { rowId?: string; index?: number; frac?: number; y?: number } | null;
+  /** Horizontal scroll per row: the first visible card's index + the fraction of it scrolled past. */
+  rows?: Record<string, { index: number; frac: number }>;
+  expanded?: { rowId: string; itemId: string } | null;
+  hero?: { state: 'playing' | 'paused' | 'ended' | 'off'; muted: boolean; t: number; id?: string } | null;
+  modal?: { id: string; season?: number; section?: string } | null;
 }

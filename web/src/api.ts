@@ -5,6 +5,9 @@ import type {
   NotificationDto,
   PluginStatus,
   SearchResponse,
+  TogetherMe,
+  TogetherState,
+  UiState,
 } from './types';
 import { joinUrl, sessionKeyOf, voteBody } from './util';
 import type { ComingSoonCard } from './types';
@@ -78,16 +81,35 @@ export function sessionKey(c = client()): string {
   return sessionKeyOf(uid, c.accessToken());
 }
 
-export async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, c = client()): Promise<T> {
+export interface RequestOpts {
+  /** Abort after this many ms (default REQUEST_TIMEOUT_MS). Long-polls pass a longer one. */
+  timeoutMs?: number;
+  /** Caller-side cancel (e.g. the watch party stopped). */
+  signal?: AbortSignal;
+}
+
+/** The Jellyfin auth header for the current token (never put the token in a URL). */
+export function authHeaders(c = client()): Record<string, string> {
+  return c ? { Authorization: `MediaBrowser Token="${c.accessToken()}"` } : {};
+}
+
+/** URL of a FullUI route on this server (works with a base path). */
+export function fullUiUrl(path: string, c = client()): string {
+  return joinUrl(serverBase(c), 'FullUI/' + path);
+}
+
+export async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, c = client(), opts: RequestOpts = {}): Promise<T> {
   if (!c) throw new ApiError(0, 'no ApiClient');
   // No session (login page, signed out): do not send a doomed request with Token="null".
   if (!hasSession(c)) throw new ApiError(401, 'no session');
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
+  const onAbort = () => ctl.abort();
+  opts.signal?.addEventListener('abort', onAbort);
   try {
-    const headers: Record<string, string> = { Authorization: `MediaBrowser Token="${c.accessToken()}"` };
+    const headers = authHeaders(c);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const res = await fetch(joinUrl(serverBase(c), 'FullUI/' + path), {
+    const res = await fetch(fullUiUrl(path, c), {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -103,6 +125,7 @@ export async function request<T>(method: 'GET' | 'POST', path: string, body?: un
     throw new ApiError(0, e instanceof Error ? e.message : 'network error');
   } finally {
     clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -117,4 +140,14 @@ export const api = {
   vote: (c: ComingSoonCard, vote: number) => request<unknown>('POST', 'Vote', voteBody(c, vote)),
   notifications: () => request<{ items: NotificationDto[] }>('GET', 'Notifications'),
   markRead: (ids: string[] | null) => request<unknown>('POST', 'Notifications/Read', { ids }),
+  // ---- watch party (docs/api-contract.md "Watch party") ----
+  togetherMe: () => request<TogetherMe>('GET', 'Together/Me'),
+  togetherHome: () => request<HomeResponse>('GET', 'Together/Home'),
+  togetherPost: (state: UiState) => request<{ seq: number }>('POST', 'Together/State', { state }),
+  /** Long-poll: the snapshot when seq > since, else undefined (204) after `wait` seconds. */
+  togetherPoll: (since: number, wait: number, signal?: AbortSignal) =>
+    request<TogetherState | undefined>('GET', `Together/State?since=${since}&wait=${wait}`, undefined, client(), {
+      timeoutMs: (wait + 10) * 1000,
+      signal,
+    }),
 };
