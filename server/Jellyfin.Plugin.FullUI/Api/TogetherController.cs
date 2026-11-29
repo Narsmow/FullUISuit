@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -57,9 +56,6 @@ public class TogetherController : ControllerBase
 
     /// <summary>How often the stream sends <c>: keepalive</c> (tests shorten it).</summary>
     internal TimeSpan KeepAlive { get; set; } = TimeSpan.FromSeconds(15);
-
-    /// <summary>How often an open stream re-checks that the caller is still in the group (tests shorten it).</summary>
-    internal TimeSpan MembershipRecheck { get; set; } = TimeSpan.FromSeconds(2);
 
     [HttpGet("Me")]
     public IActionResult Me() => SafeApi.Run(_log, "checking your watch party", () =>
@@ -146,7 +142,9 @@ public class TogetherController : ControllerBase
             }
 
             var next = await _parties.WaitAsync(party.GroupId, since, timeout, cancellationToken).ConfigureAwait(false);
-            return next is null ? NoContent() : SafeApi.Json(ToDto(next));
+
+            // The wait can be long: answer only if the caller is still in the same group.
+            return next is null || Resolve(uid)?.GroupId != party.GroupId ? NoContent() : SafeApi.Json(ToDto(next));
         });
 
     /// <summary>
@@ -235,30 +233,26 @@ public class TogetherController : ControllerBase
 
         await WriteEvent(first, ct).ConfigureAwait(false);
         var seq = first.Seq;
-        var checkedAt = Stopwatch.GetTimestamp();
         while (!ct.IsCancellationRequested)
         {
             var next = await _parties.WaitAsync(groupId, seq, KeepAlive, ct).ConfigureAwait(false);
+            if (next is null && _parties.Snapshot(groupId) is null)
+            {
+                return; // the party ended
+            }
+
+            // Before every write: is the caller still in this group? Someone who left (or moved to another group) is never sent
+            // this group's screen again. The check is in memory on the Jellyfin side and cheap; events are coalesced to ~20/s.
+            if (Resolve(uid)?.GroupId != groupId)
+            {
+                return;
+            }
+
             if (next is null)
             {
-                if (_parties.Snapshot(groupId) is null)
-                {
-                    return; // the party ended
-                }
-
                 await Write(": keepalive\n\n", ct).ConfigureAwait(false);
             }
-
-            if (next is null || Stopwatch.GetElapsedTime(checkedAt) >= MembershipRecheck)
-            {
-                checkedAt = Stopwatch.GetTimestamp();
-                if (Resolve(uid)?.GroupId != groupId)
-                {
-                    return; // the caller left (or moved to another group): never send them this group's screen again
-                }
-            }
-
-            if (next is not null)
+            else
             {
                 seq = next.Seq;
                 await WriteEvent(next, ct).ConfigureAwait(false);
