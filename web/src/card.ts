@@ -114,18 +114,37 @@ function visibleBtn(sel: string): HTMLElement | null {
   return null;
 }
 
-export function playItem(id: string): void {
+export interface PlayOptions {
+  /** Audio stream index to select on the native details page before pressing Play/Resume. */
+  audioIndex?: number;
+}
+
+/** Selects the wanted audio track in the native details page's own dropdown; true once done (or nothing to do). */
+function applyAudioChoice(audioIndex: number | undefined): boolean {
+  if (audioIndex === undefined) return true;
+  const sel = document.querySelector<HTMLSelectElement>('select.selectAudio');
+  if (!sel || !Array.from(sel.options).some((o) => o.value === String(audioIndex))) return false;
+  if (sel.value !== String(audioIndex)) {
+    sel.value = String(audioIndex);
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  return true;
+}
+
+export function playItem(id: string, opts: PlayOptions = {}): void {
   clearInterval(playTimer);
   openDetails(id);
   const want = detailsHash(id);
   const t0 = Date.now();
   playTimer = setInterval(() => {
-    if (location.hash !== want || Date.now() - t0 > PLAY_WAIT_MS) {
+    const late = Date.now() - t0 > PLAY_WAIT_MS;
+    if (location.hash !== want || late) {
       clearInterval(playTimer);
       return;
     }
     const b = visibleBtn('.btnResume') || visibleBtn('.btnPlay');
-    if (b) {
+    // wait (a little) for the audio dropdown to be filled; after half the wait, play with what we have
+    if (b && (applyAudioChoice(opts.audioIndex) || Date.now() - t0 > PLAY_WAIT_MS / 2)) {
       clearInterval(playTimer);
       b.click();
     }

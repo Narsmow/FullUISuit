@@ -112,6 +112,10 @@ export const LOCALES: Record<string, Record<string, string>> = {
     'assist.playNow': 'Reproducir ahora',
     'assist.cancel': 'Cancelar',
     'assist.region': 'Atajos de reproducción',
+    'audio.button': 'Pista de audio',
+    'audio.menu': 'Audio',
+    'audio.onlyOne': 'Este vídeo tiene una sola pista de audio.',
+    'audio.restartNote': 'Al cambiar, el vídeo se reinicia donde estabas.',
   },
   fr: {
     'nav.home': 'Accueil',
@@ -221,6 +225,10 @@ export const LOCALES: Record<string, Record<string, string>> = {
     'assist.playNow': 'Lire maintenant',
     'assist.cancel': 'Annuler',
     'assist.region': 'Raccourcis de lecture',
+    'audio.button': 'Piste audio',
+    'audio.menu': 'Audio',
+    'audio.onlyOne': 'Cette vidéo a une seule piste audio.',
+    'audio.restartNote': 'Changer de piste relance la vidéo là où vous étiez.',
   },
   de: {
     'nav.home': 'Start',
@@ -330,5 +338,9 @@ export const LOCALES: Record<string, Record<string, string>> = {
     'assist.playNow': 'Jetzt abspielen',
     'assist.cancel': 'Abbrechen',
     'assist.region': 'Wiedergabe-Verknüpfungen',
+    'audio.button': 'Tonspur',
+    'audio.menu': 'Audio',
+    'audio.onlyOne': 'Dieses Video hat nur eine Tonspur.',
+    'audio.restartNote': 'Beim Wechseln startet das Video an derselben Stelle neu.',
   },
 };

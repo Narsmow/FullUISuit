@@ -142,6 +142,10 @@ export const EN = {
   'assist.playNow': 'Play now',
   'assist.cancel': 'Cancel',
   'assist.region': 'Playback shortcuts',
+  'audio.button': 'Audio track',
+  'audio.menu': 'Audio',
+  'audio.onlyOne': 'This video has one audio track.',
+  'audio.restartNote': 'Switching restarts the video where you were.',
 } as const;
 
 export type MsgId = keyof typeof EN;

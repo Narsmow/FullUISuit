@@ -229,3 +229,40 @@ describe('image tag + session key', () => {
     expect(sessionKeyOf('u', null)).toBe('');
   });
 });
+
+import { currentAudioIndex, parseAudioTracks, pickCurrent } from './audioTracks';
+
+describe('audio tracks', () => {
+  const item = {
+    MediaSources: [
+      {
+        MediaStreams: [
+          { Type: 'Video', Index: 0 },
+          { Type: 'Audio', Index: 1, DisplayTitle: 'English - AAC', IsDefault: true },
+          { Type: 'Audio', Index: 2, Language: 'jpn', Codec: 'ac3', Channels: 6 },
+          { Type: 'Audio', Index: 'x' },
+          { Type: 'Subtitle', Index: 3 },
+        ],
+      },
+    ],
+  };
+  it('parses audio streams only, with a readable fallback title', () => {
+    expect(parseAudioTracks(item)).toEqual([
+      { index: 1, title: 'English - AAC', isDefault: true },
+      { index: 2, title: 'jpn ac3 6ch', isDefault: false },
+    ]);
+    expect(parseAudioTracks(null)).toEqual([]);
+    expect(parseAudioTracks({ MediaSources: 'nope' })).toEqual([]);
+  });
+  it('reads the playing track from the session and falls back to the default', () => {
+    const tracks = parseAudioTracks(item);
+    const id = '0123456789abcdef0123456789abcdef';
+    const sessions = [{ NowPlayingItem: { Id: '01234567-89ab-cdef-0123-456789abcdef' }, PlayState: { AudioStreamIndex: 2 } }];
+    expect(currentAudioIndex(sessions, id)).toBe(2);
+    expect(currentAudioIndex([], id)).toBeNull();
+    expect(pickCurrent(tracks, 2)).toBe(2);
+    expect(pickCurrent(tracks, 9)).toBe(1);
+    expect(pickCurrent(tracks, null)).toBe(1);
+    expect(pickCurrent([], null)).toBeNull();
+  });
+});

@@ -1395,8 +1395,12 @@ describe('player assist on the native video page', () => {
       const out: string[] = [];
       document.body.childNodes.forEach((n) => {
         const e = n as HTMLElement;
-        if (e.id === 'fullui-assist' || e.id === 'fullui-root' || e.id === 'fullui-banner') return;
-        out.push(e.outerHTML || e.textContent || '');
+        if (e.id === 'fullui-assist' || e.id === 'fullui-root' || e.id === 'fullui-banner' || e.id === 'fullui-audio-menu') return;
+        if (e.nodeType !== 1) return void out.push(e.textContent || '');
+        // our own, clearly marked additions (the audio button in the native bar) are not native content
+        const c = e.cloneNode(true) as HTMLElement;
+        c.querySelectorAll('[data-fullui]').forEach((x) => x.remove());
+        out.push(c.outerHTML);
       });
       return out.join('\n');
     });
@@ -1667,7 +1671,11 @@ describe('player assist on the native video page', () => {
       await ready(page);
       await tickAt(page, 20);
       await skip(page).waitFor({ state: 'visible' });
-      expect(mock.coreCalls.map((c) => c.path)).toEqual(['/Sessions?DeviceId=dev-1', `/MediaSegments/${G('s1')}`]);
+      const paths = mock.coreCalls.map((c) => c.path);
+      expect(paths.filter((x) => x.startsWith('/Sessions'))).toEqual(['/Sessions?DeviceId=dev-1']); // asked once, reused for the audio button
+      expect(paths).toContain(`/MediaSegments/${G('s1')}`);
+      expect(paths.some((x) => new RegExp(`^/Users/[^/]+/Items/${G('s1')}$`).test(x))).toBe(true); // audio tracks
+      expect(paths).toHaveLength(3);
     });
 
     it('a different episode in the same <video>: segments are fetched again, old ones are dropped', async () => {
@@ -1984,5 +1992,68 @@ describe('watch together: SyncPlay followers are never stuck behind FullUI', () 
     });
     expect(display.d).toBe('none');
     expect(display.pages).not.toBe('none');
+  });
+});
+
+describe('audio track button in the native player bar', () => {
+  const TWO = [
+    { Index: 1, DisplayTitle: 'English - AAC - Stereo', IsDefault: true },
+    { Index: 2, DisplayTitle: 'Japanese - AAC - 5.1' },
+  ];
+  const ourBtn = (page: Page) => page.locator('.videoOsdBottom .buttons .fui-osd-audio');
+  const menu = (page: Page) => page.locator('#fullui-audio-menu');
+  const NET = /Failed to load resource/;
+
+  it('adds an audio button to the bar when jellyfin hides its own, and switching restarts via the details page with that track', async () => {
+    const page = await open({ hash: '/video', setup: (m) => { m.audioStreams = TWO; m.audioIndex = 1; } });
+    await ourBtn(page).waitFor({ state: 'visible', timeout: 3000 });
+    await ourBtn(page).click();
+    await menu(page).waitFor({ state: 'visible' });
+    const items = await menu(page).locator('.fui-audio-item').evaluateAll((els) => els.map((e) => [e.textContent, e.getAttribute('aria-checked')]));
+    expect(items).toEqual([
+      ['English - AAC - Stereo', 'true'],
+      ['Japanese - AAC - 5.1', 'false'],
+    ]);
+    await menu(page).locator('.fui-audio-item', { hasText: 'Japanese' }).click();
+    await page.waitForFunction(() => location.hash.startsWith('#/details?id='));
+    await page.waitForFunction(() => (window as unknown as { __played?: number }).__played === 1, undefined, { timeout: 7000 });
+    expect(await page.evaluate(() => (window as unknown as { __playedAudio?: string }).__playedAudio)).toBe('2');
+    noConsoleErrors(NET);
+  });
+
+  it('stays out of the way when jellyfin shows its own audio button', async () => {
+    const page = await open({ hash: '/video', setup: (m) => { m.audioStreams = TWO; m.nativeAudioButton = true; } });
+    await page.waitForSelector('#fullui-assist', { state: 'attached' });
+    await page.waitForTimeout(1200);
+    expect(await ourBtn(page).count()).toBe(0);
+  });
+
+  it('with a single track the menu just says so, and picking it does nothing', async () => {
+    const page = await open({ hash: '/video', setup: (m) => { m.audioStreams = [TWO[0]]; } });
+    await ourBtn(page).waitFor({ state: 'visible', timeout: 3000 });
+    await ourBtn(page).click();
+    await expect(menu(page).locator('.fui-audio-note').textContent()).resolves.toBe('This video has one audio track.');
+    await menu(page).locator('.fui-audio-item').click();
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => location.hash)).toBe('#/video');
+    expect(await menu(page).count()).toBe(0);
+  });
+
+  it('no button when the item lookup fails, and Escape closes the menu', async () => {
+    const page = await open({ hash: '/video', setup: (m) => { m.audioStreams = null; } }); // item lookup -> 404
+    await page.waitForSelector('#fullui-assist', { state: 'attached' });
+    await page.waitForTimeout(1200);
+    expect(await ourBtn(page).count()).toBe(0);
+    noConsoleErrors(NET);
+  });
+
+  it('Escape closes the open menu and returns focus to the button', async () => {
+    const page = await open({ hash: '/video', setup: (m) => { m.audioStreams = TWO; } });
+    await ourBtn(page).waitFor({ state: 'visible', timeout: 3000 });
+    await ourBtn(page).click();
+    await menu(page).waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    expect(await menu(page).count()).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.classList.contains('fui-osd-audio'))).toBe(true);
   });
 });

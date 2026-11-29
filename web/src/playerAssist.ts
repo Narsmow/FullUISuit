@@ -21,6 +21,8 @@ import { client, hasSession, serverBase } from './api';
 import { h } from './dom';
 import { t, tn } from './i18n';
 import { joinUrl } from './util';
+import { currentAudioIndex, parseAudioTracks, pickCurrent, type AudioTrack } from './audioTracks';
+import { playItem } from './card';
 
 export const ASSIST_OFF_KEY = 'fullui-assist-off';
 export const MAX_ERRORS = 3;
@@ -164,6 +166,15 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
   let nextText: HTMLElement | null = null;
   const unbind: Array<() => void> = [];
 
+  // audio track button (our own button in the native control bar; native nodes are never changed)
+  let audioBtn: HTMLButtonElement | null = null;
+  let audioMenu: HTMLElement | null = null;
+  let audioMenuUnbind: Array<() => void> = [];
+  let audioTracks: AudioTrack[] = [];
+  let audioItemId: string | null = null;
+  let audioCurrent: number | null = null;
+  let lastSessions: unknown = null; // the Sessions answer resolveItemId already fetched (HLS), reused for audio
+
   // per-item state
   let itemKey = '';
   let segments: Segment[] = [];
@@ -218,6 +229,11 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
     } catch {
       /* ignore */
     }
+    removeAudio();
+    lastSessions = null;
+    audioTracks = [];
+    audioItemId = null;
+    audioCurrent = null;
     overlay = skipBtn = nextCard = nextText = null;
     video = null;
     loadSeq++;
@@ -268,6 +284,7 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
     }
     if (!dev) return null;
     const sessions = await getJson(`Sessions?DeviceId=${encodeURIComponent(dev)}`);
+    lastSessions = sessions;
     if (!Array.isArray(sessions)) return null;
     for (const s of sessions) {
       const id = s && s.NowPlayingItem && s.NowPlayingItem.Id;
@@ -282,6 +299,7 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
       try {
         const id = await resolveItemId(v);
         if (!id || my !== loadSeq) return;
+        void loadAudio(id, my, key);
         const payload = await getJson(`MediaSegments/${encodeURIComponent(id)}`);
         if (my !== loadSeq || key !== itemKey) return;
         segments = parseSegments(payload);
@@ -289,6 +307,139 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
         trip(e);
       }
     })();
+  }
+
+  // ---- audio tracks ----
+  async function loadAudio(id: string, my: number, key: string): Promise<void> {
+    try {
+      const c = client() as (ReturnType<typeof client> & { getCurrentUserId?: () => string | null; deviceId?: () => string }) | undefined;
+      const uid = c && c.getCurrentUserId ? c.getCurrentUserId() : null;
+      if (!uid) return;
+      const item = await getJson(`Users/${encodeURIComponent(uid)}/Items/${encodeURIComponent(id)}`);
+      if (my !== loadSeq || key !== itemKey) return;
+      const tracks = parseAudioTracks(item);
+      let dev = '';
+      try {
+        dev = c && c.deviceId ? c.deviceId() : '';
+      } catch {
+        dev = '';
+      }
+      const sessions = lastSessions ?? (dev ? await getJson(`Sessions?DeviceId=${encodeURIComponent(dev)}`) : null);
+      if (my !== loadSeq || key !== itemKey) return;
+      audioTracks = tracks;
+      audioItemId = id;
+      audioCurrent = pickCurrent(tracks, currentAudioIndex(sessions, id));
+      mountAudio();
+    } catch (e) {
+      trip(e);
+    }
+  }
+
+  /** jellyfin-web shows its own audio button only when it sees 2+ tracks; then we stay out of the way. */
+  function nativeAudioVisible(): boolean {
+    const b = document.querySelector<HTMLElement>('.videoOsdBottom .btnAudio');
+    return !!b && !b.classList.contains('hide');
+  }
+
+  function mountAudio(): void {
+    if (!audioTracks.length || nativeAudioVisible()) {
+      removeAudio();
+      return;
+    }
+    if (audioBtn && audioBtn.isConnected) return;
+    const bar = document.querySelector<HTMLElement>('.videoOsdBottom .buttons');
+    if (!bar) return;
+    audioBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'paper-icon-button-light autoSize fui-osd-audio',
+        'data-fullui': 'audio',
+        title: t('audio.button'),
+        'aria-label': t('audio.button'),
+        'aria-haspopup': 'menu',
+      },
+      h('span', { class: 'xlargePaperIconButton material-icons audiotrack', 'aria-hidden': 'true' }),
+    );
+    on(audioBtn, 'click', guard((e: Event) => {
+      e.stopPropagation();
+      if (audioMenu) closeAudioMenu();
+      else openAudioMenu();
+    }));
+    // our own node next to the native audio/settings button; existing native nodes are left untouched
+    const ref = bar.querySelector('.btnAudio') || bar.querySelector('.btnVideoOsdSettings');
+    if (ref && ref.parentNode) ref.parentNode.insertBefore(audioBtn, ref);
+    else bar.appendChild(audioBtn);
+  }
+
+  function openAudioMenu(): void {
+    if (!audioBtn) return;
+    const items = audioTracks.map((tr) => {
+      const b = h('button', {
+        type: 'button',
+        role: 'menuitemradio',
+        class: 'fui-audio-item',
+        'aria-checked': String(tr.index === audioCurrent),
+        text: tr.title,
+      });
+      on(b, 'click', guard(() => chooseAudio(tr.index)));
+      return b;
+    });
+    const note = h('div', { class: 'fui-audio-note', text: audioTracks.length === 1 ? t('audio.onlyOne') : t('audio.restartNote') });
+    audioMenu = h(
+      'div',
+      { id: 'fullui-audio-menu', class: 'fui-audio-menu', role: 'menu', 'aria-label': t('audio.menu'), 'data-fullui': 'audio-menu' },
+      h('div', { class: 'fui-audio-title', text: t('audio.menu') }),
+      ...items,
+      note,
+    );
+    document.body.appendChild(audioMenu);
+    const r = audioBtn.getBoundingClientRect();
+    audioMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+    audioMenu.style.bottom = `${Math.max(8, Math.round(window.innerHeight - r.top + 8))}px`;
+    const outside = guard((e: Event) => {
+      const tgt = e.target as Node | null;
+      if (audioMenu && tgt && !audioMenu.contains(tgt) && !audioBtn?.contains(tgt)) closeAudioMenu();
+    });
+    const keys = guard((e: Event) => {
+      const k = (e as KeyboardEvent).key;
+      if (k === 'Escape' || k === 'Backspace') {
+        e.stopPropagation();
+        e.preventDefault();
+        closeAudioMenu();
+        audioBtn?.focus();
+      }
+    });
+    document.addEventListener('pointerdown', outside, true);
+    audioMenu.addEventListener('keydown', keys);
+    audioMenuUnbind = [() => document.removeEventListener('pointerdown', outside, true)];
+    (items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
+  }
+
+  function closeAudioMenu(): void {
+    for (const f of audioMenuUnbind.splice(0)) f();
+    audioMenu?.remove();
+    audioMenu = null;
+  }
+
+  function removeAudio(): void {
+    closeAudioMenu();
+    try {
+      audioBtn?.remove();
+    } catch {
+      /* ignore */
+    }
+    audioBtn = null;
+  }
+
+  /** Switching needs jellyfin-web's playback manager, which plugins cannot reach, so we restart through the
+   *  native details page: select the track in its own audio dropdown and press its Resume button. */
+  function chooseAudio(index: number): void {
+    closeAudioMenu();
+    const id = audioItemId;
+    if (index === audioCurrent || !id) return;
+    teardown();
+    playItem(id, { audioIndex: index });
   }
 
   // ---- overlay ----
@@ -345,6 +496,7 @@ export function createPlayerAssist(deps: AssistDeps): Assist {
       loadSegments(v, key);
       return;
     }
+    mountAudio();
     const time = v.currentTime;
     const seg = activeSegment(segments, time);
     const segKey = seg ? `${seg.type}:${seg.start}` : '';

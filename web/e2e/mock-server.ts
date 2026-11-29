@@ -112,6 +112,12 @@ export class Mock {
   coreCalls: Array<{ path: string; auth: string | undefined }> = [];
   /** The item the Sessions API reports as now playing. */
   nowPlayingId = G('s1');
+  /** Audio streams GET /Users/{uid}/Items/{id} reports (null = 404, like an item the user cannot see). */
+  audioStreams: Array<{ Index: number; DisplayTitle?: string; Language?: string; IsDefault?: boolean }> | null = [];
+  /** AudioStreamIndex the Sessions API reports for this device. */
+  audioIndex: number | null = null;
+  /** jellyfin-web shows its own OSD audio button (it sees 2+ tracks). */
+  nativeAudioButton = false;
 
   reset(): void {
     this.calls = [];
@@ -134,6 +140,9 @@ export class Mock {
     this.searchGroups = undefined;
     this.segmentsMode = 'ok';
     this.segments = [];
+    this.audioStreams = [];
+    this.audioIndex = null;
+    this.nativeAudioButton = false;
     this.coreCalls = [];
     this.ratings.clear();
     this.list.clear();
@@ -215,7 +224,7 @@ export class Mock {
     }
     if (p === '/' || p === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang }));
+      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang, audio: this.audioStreams, nativeAudio: this.nativeAudioButton }));
       return;
     }
     if (p === '/fullui.js' || p === '/fullui.css') {
@@ -223,21 +232,32 @@ export class Mock {
       res.end(readFileSync(join(dist, p)));
       return;
     }
-    if (p.startsWith('/Items/') || p.startsWith('/Users/')) {
+    if ((p.startsWith('/Items/') || p.startsWith('/Users/')) && p.includes('/Images/')) {
       this.images.push(p + url.search);
       const hue = [...p].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
       res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="hsl(${hue},45%,35%)"/></svg>`);
       return;
     }
-    if (p.startsWith('/MediaSegments/') || p === '/Sessions') {
+    const userItem = /^\/Users\/([^/]+)\/Items\/([^/]+)$/.exec(p);
+    if (p.startsWith('/MediaSegments/') || p === '/Sessions' || userItem) {
       const auth = req.headers['authorization'] as string | undefined;
       this.coreCalls.push({ path: p + url.search, auth });
       const m = /^MediaBrowser Token="([^"]*)"$/.exec(auth || '');
       if (!m || !USERS[m[1]]) return this.problem(res, 401);
       if (p === '/Sessions') {
         const dev = url.searchParams.get('DeviceId');
-        return this.json(res, 200, dev ? [{ DeviceId: dev, NowPlayingItem: { Id: this.nowPlayingId } }] : []);
+        return this.json(
+          res,
+          200,
+          dev ? [{ DeviceId: dev, NowPlayingItem: { Id: this.nowPlayingId }, PlayState: { AudioStreamIndex: this.audioIndex } }] : [],
+        );
+      }
+      if (userItem) {
+        if (!GUID_RE.test(userItem[2])) return this.message(res, 400, 'The value is not a valid Guid.');
+        if (!this.audioStreams) return this.message(res, 404, 'Not found');
+        const streams = [{ Type: 'Video', Index: 0, DisplayTitle: '1080p H264' }, ...this.audioStreams.map((a) => ({ Type: 'Audio', ...a }))];
+        return this.json(res, 200, { Id: userItem[2], Name: 'Movie', MediaSources: [{ Id: userItem[2], MediaStreams: streams }] });
       }
       const id = p.slice('/MediaSegments/'.length);
       if (!GUID_RE.test(id)) return this.message(res, 400, 'The value is not a valid Guid.');
@@ -335,6 +355,8 @@ interface PageOpts {
   base: string;
   token: string | null;
   experimental: boolean;
+  audio?: Array<{ Index: number; DisplayTitle?: string }> | null;
+  nativeAudio?: boolean;
 }
 
 /** Minimal stand-in for jellyfin-web: native chrome, hash routing, viewshow events, ApiClient. */
@@ -348,11 +370,11 @@ function page(o: PageOpts): string {
 ${o.experimental ? '<header class="MuiAppBar-root" id="muiAppBar" style="padding:10px;background:#303030">Experimental app bar</header><div class="MuiDrawer-root" id="muiDrawer">Experimental drawer</div>' : ''}
 <div class="mainAnimatedPages" style="padding:20px">
   <div id="nativeHome" class="page">Native home page</div>
-  <div id="nativeDetails" class="page" hidden>Native details page <button class="btnPlay" id="nativePlay" onclick="window.__played=(window.__played||0)+1">Play</button></div>
+  <div id="nativeDetails" class="page" hidden>Native details page <select is="emby-select" class="selectAudio detailTrackSelect">${(o.audio || []).map((a) => `<option value="${a.Index}">${a.DisplayTitle || a.Index}</option>`).join('')}</select> <button class="btnPlay" id="nativePlay" onclick="window.__played=(window.__played||0)+1;var s=document.querySelector('.selectAudio');window.__playedAudio=s?s.value:null">Play</button></div>
   <div id="nativeDash" class="page" hidden>Native dashboard</div>
   <div id="nativeLogin" class="page" hidden>Native login</div>
   <div id="nativeVideo" class="page" hidden>Native video page
-    <div class="videoOsdBottom"><button class="btnPlayPause" id="nativePlayPause">Pause</button><button class="btnNextTrack hide" id="nativeNext">Next</button></div>
+    <div class="videoOsdBottom"><div class="buttons focuscontainer-x"><button class="btnPlayPause" id="nativePlayPause">Pause</button><button class="btnNextTrack hide" id="nativeNext">Next</button><button class="btnAudio${o.nativeAudio ? '' : ' hide'} autoSize" id="nativeAudio">Audio</button><button class="btnVideoOsdSettings autoSize">Settings</button></div></div>
     <div class="upNextContainer hide"></div>
   </div>
 </div>
