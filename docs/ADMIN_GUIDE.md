@@ -269,3 +269,22 @@ Taken honestly from the project plan. These are limits of being a Jellyfin plugi
 - **The Dashboard pages are English only.** The watcher screens have English plus machine-assisted Spanish, French and German tables that follow each person's Jellyfin language; the wording of those translations has not been reviewed by a native speaker.
 - **No Metrics, Import or Purge buttons yet** (API only, see section 5) and a few settings only in the settings file (section 1).
 - **It is not a rating of quality.** Match % ranks titles for a person; it is not a star score and it hides itself when it does not know the person yet.
+
+---
+
+## 12. Watching together
+
+People who join the same Jellyfin **SyncPlay** group (the "Watch together" button in Jellyfin) can have their FullUI screens follow one person: the same page, the same scroll position, the same opened card and trailer. Playback itself stays Jellyfin's SyncPlay; FullUI only mirrors the browsing.
+
+**Who leads.** The person who started the group. Jellyfin does not record who created a group, so FullUI works it out:
+
+- FullUI remembers, per group, the order in which it first saw each member. The first time anyone in the group opens FullUI, it takes Jellyfin's member list as it is then. That list is in joining order as long as nobody has left yet, which is the normal case when a party is just starting.
+- From then on FullUI keeps its own order and adds newcomers at the end. Jellyfin's own list is not used for this, because after someone leaves Jellyfin can list a later joiner ahead of earlier ones. (Checked in the Jellyfin 10.11 server source: members are kept in a lookup table keyed by session, and a table like that reuses the place a leaver had.)
+- If the leader leaves the group, the next earliest member still in it leads. Someone who leaves and comes back joins at the end of the line.
+- Limit: if the creator left the group before anyone opened FullUI, or Jellyfin had already reordered its list by then, the "creator" FullUI picks can be a different member. Leaving and rejoining the group fixes that by hand.
+
+**Privacy.** Only members of the same group can see or steer that group's screen. Followers see the leader's rows in the leader's order, but titles a follower is not allowed to see (library access, parental limits) show as blank cards, and a follower's thumbs, My List, progress and Coming Soon votes are always their own; the leader's are never shown to others. Match scores and "Because you watched ..." card reasons of the leader are not passed on.
+
+**Nothing is stored.** The shared screen lives in the server's memory only. It is forgotten when the group ends, after 6 hours with no activity, or when Jellyfin restarts. There is nothing to back up or purge.
+
+**One account, one person.** FullUI finds the caller's group through their device. If the same Jellyfin account is in two different groups on two devices at once, FullUI may not be able to tell them apart on some Jellyfin builds and then shows "not in a watch party" on that account rather than guessing.

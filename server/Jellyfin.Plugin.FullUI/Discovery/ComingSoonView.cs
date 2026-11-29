@@ -65,6 +65,6 @@ public static class ComingSoonView
 
     public static string ReminderKey(string mediaType, int tmdbId, int? season) => $"{mediaType}:{tmdbId}:{season ?? 0}";
 
-    private static HashSet<string> RemindedKeys(StoreData d, Guid userId)
+    internal static HashSet<string> RemindedKeys(StoreData d, Guid userId)
         => d.Reminders.Where(r => r.UserId == userId).Select(r => ReminderKey(r.MediaType, r.TmdbId, r.SeasonNumber)).ToHashSet();
 }

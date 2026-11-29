@@ -37,6 +37,7 @@ public sealed class DependencyInjectionTests : IDisposable
         sc.AddSingleton(Stub.Make<ILibraryManager>());
         sc.AddSingleton(Stub.Make<IUserManager>());
         sc.AddSingleton(Stub.Make<ISessionManager>());
+        sc.AddSingleton(Stub.Make<MediaBrowser.Controller.SyncPlay.ISyncPlayManager>());
         sc.AddSingleton(Stub.Make<IUserDataManager>());
         sc.AddSingleton(Stub.Make<IPlaylistManager>());
         sc.AddSingleton(Stub.Make<ITaskManager>());
