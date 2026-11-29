@@ -101,3 +101,31 @@ Movies have `seasons: []` and `nextUp: null`. Season 0 (specials) is returned as
 ## Contract fixtures
 
 `docs/contract-fixtures/*.json` are real serialized responses produced by the server code (`ApiTests/ContractFixtureTests`: real controllers and services over a fixed household and clock, serialized through `SafeApi.Json`). The test fails when a committed copy differs from what the code produces; set `FULLUI_UPDATE_FIXTURES=1` to rewrite them. The web mocks and TypeScript types must be built from these files, never hand-written. `docs/contract-fixtures/README.md` lists the file for every route (Status, Home, MyServer, Item, Item Details for a series and a movie, ComingSoon, NewPopular, Reminders, Onboarding, Search keyword/semantic, Search/Suggest, Notifications, Events request/response, Admin/Metrics, Admin/Health and the four error shapes).
+
+## Watch party (screen mirroring for a SyncPlay group)
+
+Built on Jellyfin's SyncPlay groups. The **leader is the group creator** (the earliest participant; see ADMIN_GUIDE for the limits of that rule). Only members of the caller's own group can read or write anything. All state is in memory and disappears when the group ends or after 6 hours idle. User and session come from the token only.
+
+| Route | Purpose |
+|---|---|
+| GET `Together/Me` | `{ inParty, groupId?, groupName?, leaderName?, isLeader, members: string[] }` for the calling session. `inParty:false` when the session is not in a SyncPlay group. |
+| POST `Together/State` | Leader only (403 otherwise; 409 when not in a party). Body `{ state: UiState }` (opaque JSON object, max 8 KB). Returns `{ seq }`. Coalesced: the latest state wins. |
+| GET `Together/State?since=<seq>&wait=<0..25>` | Long-poll. Returns `{ seq, leaderName, state }` as soon as `seq > since` (immediately if already newer, so a late joiner gets a snapshot), or 204 after `wait` seconds. |
+| GET `Together/Stream` | Streaming alternative to the long-poll: `text/event-stream`, events `state` with data `{ seq, leaderName, state }`, a `: keepalive` comment every 15 s. The first event is the current snapshot. Clients read it with `fetch()` (auth header), never `EventSource` (no headers, token would go in the URL). If the stream fails or is buffered by a proxy, fall back to the long-poll. |
+| GET `Together/Home` | The leader's Home payload for this follower: same rows, same order. Titles the follower may not see are replaced by placeholder cards (`placeholder: true`, empty name, no images). Per-person fields (`myRating`, `inMyList`, `progress`, `minutesLeft`, Coming Soon `myVote`) are the follower's own, never the leader's. The leader calling it gets their normal Home. |
+
+`UiState` (written by the leader's client, replayed by followers; the server never interprets it beyond size and JSON validity):
+
+```json
+{
+  "at": 1767225600000,
+  "route": { "kind": "home|shows|movies|myserver|search|row|title|native", "q": "optional", "hash": "#/details?id=... for native" },
+  "scroll": { "rowId": "because-...", "index": 3, "frac": 0.25, "y": 0.42 },
+  "rows": { "<rowId>": { "index": 7, "frac": 0.5 } },
+  "expanded": { "rowId": "toppicks", "itemId": "guid-N" },
+  "hero": { "state": "playing|paused|ended|off", "muted": true, "t": 12.4 },
+  "modal": { "id": "guid-N", "season": 2, "section": "episodes|more|about" }
+}
+```
+
+`ItemCard.placeholder` (bool, default false) marks a blank slot in a mirrored Home.
