@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { G, Mock, YT_STUB, type PartyOpts } from './mock-server';
+import type { UiState } from '../src/types';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const shots = join(here, '..', 'e2e-artifacts');
@@ -2095,5 +2096,116 @@ describe('watch party: party detection, chip and placeholders', () => {
       expect(await follower.evaluate(() => !!document.activeElement?.closest('.fui-placeholder'))).toBe(false);
     }
     noConsoleErrors();
+  });
+});
+
+describe('watch party: the leader shares the screen', () => {
+  const DUNE = '00000006000000000000000000000001'; // the fixture's hero (first title with a backdrop and a trailer)
+  const posts = (user = G('u1')) =>
+    mock
+      .callsTo('POST', 'Together/State')
+      .filter((c) => c.user === user)
+      .map((c) => (c.body as { state: UiState }).state);
+  const last = () => posts().slice(-1)[0];
+
+  it('shares route, scroll anchor, row scroll, expanded card and hero state, only when something changed', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    // one full snapshot as soon as we lead
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    expect(posts()[0].route).toEqual({ kind: 'home' });
+    expect(posts()[0].scroll).toEqual({ y: 0 });
+    expect(typeof posts()[0].at).toBe('number');
+    await expect.poll(() => last().hero?.state, { timeout: 4000 }).toBe('playing');
+    expect(last().hero?.muted).toBe(true);
+    expect(last().hero?.id).toBe(DUNE);
+
+    // expanded card (hover, the normal way)
+    await card(leader, DUNE).hover();
+    await expect.poll(() => last().expanded).toEqual({ rowId: 'toppicks', itemId: DUNE });
+    await leader.mouse.move(5, 300);
+    await expect.poll(() => last().expanded).toBe(null);
+
+    // page scroll as a row anchor + fraction, and a fraction of the scroll range
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 900));
+    await expect.poll(() => last().scroll?.rowId).toBeTruthy();
+    const sc = last().scroll!;
+    expect(typeof sc.frac).toBe('number');
+    expect(sc.y).toBeGreaterThan(0);
+    expect(sc.y).toBeLessThan(1);
+
+    // a row's horizontal scroll as the first visible card + fraction
+    await leader.evaluate(() => {
+      const s = document.querySelector<HTMLElement>('[data-row-id="toppicks"] .fui-strip')!;
+      s.scrollLeft = 700;
+    });
+    await expect.poll(() => last().rows?.toppicks?.index).toBeGreaterThan(0);
+    expect(last().rows!.toppicks.frac).toBeGreaterThanOrEqual(0);
+    expect(last().rows!.toppicks.frac).toBeLessThan(1);
+    expect(last().rows!['top10-movies']).toBeUndefined(); // rows at their start are not listed
+
+    // coalesced: a continuous 1 s scroll sends at most ~10 updates a second
+    await leader.waitForTimeout(400);
+    const before = posts().length;
+    await leader.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          const r = document.getElementById('fullui-root')!;
+          const t0 = performance.now();
+          const step = () => {
+            r.scrollTop += 6;
+            if (performance.now() - t0 < 1000) requestAnimationFrame(step);
+            else done();
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    await leader.waitForTimeout(250);
+    const during = posts().length - before;
+    expect(during).toBeGreaterThan(2);
+    expect(during).toBeLessThanOrEqual(13);
+
+    // idle: nothing changes, nothing is sent
+    await leader.waitForTimeout(1500);
+    const idle = posts().length;
+    await leader.waitForTimeout(1500);
+    expect(posts().length).toBe(idle);
+    noConsoleErrors();
+  });
+
+  it('on a native page only the route is shared, and never the player route', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    await leader.evaluate((id) => (location.hash = '#/details?id=' + id), DUNE);
+    await expect.poll(() => last().route).toEqual({ kind: 'native', hash: '#/details?id=' + DUNE });
+    expect(last().scroll).toBe(null);
+    expect(last().expanded).toBe(null);
+    await leader.evaluate(() => (window as unknown as { __syncPlay: { start(): void } }).__syncPlay.start());
+    await leader.waitForFunction(() => location.hash === '#/video');
+    await expect.poll(() => last().route).toEqual({ kind: 'native' });
+    expect(posts().every((s) => !JSON.stringify(s).includes('#/video'))).toBe(true);
+    noConsoleErrors();
+  });
+
+  it('a follower never sends; a leader who is no longer the leader (403) stops and re-checks', async () => {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await follower.waitForSelector('.fui-party:not(.fui-hidden)');
+    await expect.poll(() => posts().length).toBeGreaterThan(0);
+    // the creator left and came back: Alex leads now
+    mock.party!.members = ['tok2', 'tok'];
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 500));
+    await leader.waitForSelector('.fui-party-text:has-text("following Alex")', { timeout: 7000 });
+    const n = posts().length;
+    expect(mock.callsTo('POST', 'Together/State').some((c) => c.user === G('u1'))).toBe(true);
+    await leader.evaluate(() => (document.getElementById('fullui-root')!.scrollTop = 900));
+    await leader.waitForTimeout(800);
+    expect(posts().length).toBe(n);
+    noConsoleErrors(/403/);
   });
 });

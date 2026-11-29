@@ -455,6 +455,8 @@ export class Mock {
         return this.json(res, 200, { serverName: 'MowFlix', accentColor: this.accent, tmdbConfigured: true, ollamaEnabled: this.ollamaEnabled, ...this.statusExtra });
       case 'GET Home':
         if (this.failHome) return this.problem(res, this.homeStatus);
+        // in a watch party the leader's own Home is the contract fixture's (followers mirror it through Together/Home)
+        if (this.party && this.party.members[0] === tokMatch![1]) return this.json(res, 200, leaderHome());
         return this.json(res, 200, this.home(user.name));
       case 'POST Rate':
         if (!needGuid(b.itemId)) return;
@@ -669,9 +671,16 @@ window.YT = { Player: function (el, opts) {
   window.__yt.created++; window.__yt.alive++;
   var self = this;
   this.state = -1;
+  this.key = m ? m[1] : '';
+  // the playback clock (getCurrentTime): runs only while the state is 1 (playing)
+  this.acc = 0; this.since = 0;
   this.destroy = function () { el.remove(); window.__yt.alive--; self.dead = true; };
   // test hook: simulate YouTube reporting a state (0 ended, 1 playing, 2 paused)
-  this.emit = function (s) { self.state = s; opts.events.onStateChange({ data: s }); };
+  this.emit = function (s) {
+    if (self.state === 1) self.acc += (Date.now() - self.since) / 1000;
+    if (s === 1) self.since = Date.now();
+    self.state = s; opts.events.onStateChange({ data: s });
+  };
   window.__yt.players.push(this);
   setTimeout(function () {
     if (self.dead) return;
@@ -682,7 +691,8 @@ window.YT = { Player: function (el, opts) {
     // Like YouTube, a state event fires only when the state really changes (playing a playing video is silent).
     self.playVideo = function () { window.__yt.resumed++; setTimeout(function () { if (!self.dead && self.state !== 1) self.emit(1); }, 5); };
     self.pauseVideo = function () { window.__yt.paused++; setTimeout(function () { if (!self.dead && self.state !== 2) self.emit(2); }, 5); };
-    self.seekTo = function (sec) { window.__yt.seeks.push(sec); };
+    self.seekTo = function (sec) { window.__yt.seeks.push(sec); self.acc = sec; self.since = Date.now(); };
+    self.getCurrentTime = function () { return self.state === 1 ? self.acc + (Date.now() - self.since) / 1000 : self.acc; };
     opts.events.onReady({ target: self });
     self.emit(1);
   }, 30);

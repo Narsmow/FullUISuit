@@ -86,3 +86,13 @@ export const ICONS = {
   mute: 'M3 9v6h4l5 5V4L7 9H3zm13.3-.1l-1.4 1.4 1.7 1.7-1.7 1.7 1.4 1.4 1.7-1.7 1.7 1.7 1.4-1.4-1.7-1.7 1.7-1.7-1.4-1.4-1.7 1.7z',
   unmute: 'M3 9v6h4l5 5V4L7 9H3zm11 3a4 4 0 00-2-3.500v7A4 4 0 0014 12zm-2-8.800v2.100a7 7 0 010 13.400v2.100a9 9 0 000-17.600z',
 };
+
+/** Tells the watch party something on screen changed (a card expanded or collapsed, the hero trailer changed state). */
+export const MIRROR_EVENT = 'fui-mirror';
+export function notifyMirror(): void {
+  try {
+    document.dispatchEvent(new Event(MIRROR_EVENT));
+  } catch {
+    /* optional */
+  }
+}

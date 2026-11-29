@@ -45,8 +45,13 @@ function start(): void {
     onGo: (kind) => go(kind),
   });
   const main = h('main', { class: 'fui-main', id: 'fullui-main' });
+  const toast = h('div', { class: 'fui-toast fui-hidden', role: 'status', 'aria-live': 'polite' });
+  const root = h('div', { id: 'fullui-root', class: 'fui-root fui-hidden' }, nav.el, main, toast);
+  document.body.appendChild(root);
   // Watch party (SyncPlay screen mirroring): off and silent unless the server says this session is in a group.
   const together = createTogether({
+    root,
+    owning: () => owning,
     onFollowChange: () => {
       home = null;
       // deferred: this can be reached from inside sync()
@@ -59,9 +64,6 @@ function start(): void {
     },
   });
   nav.el.querySelector('.fui-nav-right')?.prepend(together.chip);
-  const toast = h('div', { class: 'fui-toast fui-hidden', role: 'status', 'aria-live': 'polite' });
-  const root = h('div', { id: 'fullui-root', class: 'fui-root fui-hidden' }, nav.el, main, toast);
-  document.body.appendChild(root);
 
   let page: Page | null = null;
   let renderedKey: string | null = null;
@@ -279,6 +281,7 @@ function start(): void {
     const y = scrollMemo.get(key);
     root.scrollTop = y || 0;
     p.focusFirst?.();
+    together.changed();
   }
 
   function settleStatus(): Promise<void> {
@@ -302,6 +305,7 @@ function start(): void {
               // keep the URL shareable without triggering a re-render or touching React Router's state
               const target = routeHash('search', q);
               if (location.hash !== target) history.replaceState(history.state, '', target);
+              together.changed();
             },
             !!(status && status.ollamaEnabled),
             { rows: home && home.session === sessionKey() ? home.data.rows : [] },
@@ -397,6 +401,7 @@ function start(): void {
       assist.sync(); // never throws; does nothing off the native video route
       const route = parseRoute(location.hash);
       current = route;
+      together.changed();
       if (signingOut) {
         if (!hasSession()) signingOut = false;
         return release();

@@ -4,17 +4,30 @@
 // the event stream must never break normal use. With no party the only traffic is one small GET Together/Me every 5 s while
 // signed in and the tab is visible.
 import { ApiError, api, client, sessionKey } from './api';
-import { h, setChildren } from './dom';
+import { h, MIRROR_EVENT } from './dom';
 import { t } from './i18n';
-import type { TogetherMe } from './types';
+import { captureState, stateKey } from './mirror';
+import { nativePlayerPresent } from './nativePlayer';
+import type { TogetherMe, UiState } from './types';
 
 export const ME_POLL_MS = 5000;
+/** The leader sends at most ~10 updates a second (coalesced: the newest state wins). */
+export const SEND_MIN_MS = 100;
+/** Leader: how often to look for changes that fire no event (pushState navigations, the trailer clock). */
+const LEADER_TICK_MS = 500;
+/** Leader: resend the trailer clock when it is this far from what followers predict. */
+const HERO_DRIFT_S = 1.5;
+const SEND_RETRY_MS = 2000;
 const ME_FAIL_MAX_MS = 60000;
 const STORE_PREFIX = 'fullui-together:';
 
 export type Role = 'none' | 'leader' | 'follower';
 
 export interface TogetherHost {
+  /** FullUI's scroll container (#fullui-root). */
+  root: HTMLElement;
+  /** FullUI is drawing the page (false on native jellyfin-web pages). */
+  owning(): boolean;
   /** Following started or stopped (or the party changed): Home must come from a different source. */
   onFollowChange(): void;
 }
@@ -32,6 +45,8 @@ export interface Together {
   /** Together/Home failed: fall back to the viewer's own Home and re-check the party. */
   homeFailed(): void;
   leaderName(): string;
+  /** The route or the page changed (main.ts calls this on every sync and after a page is mounted). */
+  changed(): void;
 }
 
 function currentUid(): string {
@@ -109,12 +124,130 @@ export function createTogether(host: TogetherHost): Together {
 
   function setMe(next: TogetherMe | null): void {
     const was = following() ? 'f:' + (me && me.groupId) : role();
+    const wasGroup = me && me.groupId;
     me = next;
     stopped = !!(me && !me.isLeader && me.groupId && readStopped(currentUid(), me.groupId));
     render();
     const now = following() ? 'f:' + (me && me.groupId) : role();
+    setLeading(role() === 'leader', wasGroup !== (me && me.groupId));
     if (was !== now) host.onFollowChange();
   }
+
+  // ---- leader: share the screen ----------------------------------------------------------------
+  let leading = false;
+  let dirty = false;
+  let sending = false;
+  let flushT: ReturnType<typeof setTimeout> | undefined;
+  let lastKey = '';
+  let lastSentAt = 0;
+  let lastHash = '';
+  /** The trailer clock as last sent, to predict what followers think it is. */
+  let heroSent: { t: number; at: number; playing: boolean } | null = null;
+  let tickT: ReturnType<typeof setInterval> | undefined;
+  let scrollRaf = 0;
+  let tickT0 = -1;
+
+  function setLeading(on: boolean, newGroup: boolean): void {
+    if (on === leading && !newGroup) return;
+    leading = on;
+    clearTimeout(flushT);
+    flushT = undefined;
+    lastKey = '';
+    heroSent = null;
+    if (tickT !== undefined) clearInterval(tickT);
+    tickT = undefined;
+    if (!on) return;
+    // one full snapshot as soon as we lead, then only changes
+    tickT = setInterval(leaderTick, LEADER_TICK_MS);
+    markDirty();
+  }
+
+  function leaderTick(): void {
+    try {
+      if (!leading) return;
+      if (location.hash !== lastHash) return markDirty();
+      if (heroSent && heroSent.playing) {
+        const s = capture();
+        const predicted = heroSent.t + (Date.now() - heroSent.at) / 1000;
+        // only while the clock really runs (an off-screen hero pauses itself; so does the follower's, scrolled the same)
+        const moving = !!s.hero && s.hero.t !== tickT0;
+        tickT0 = s.hero ? s.hero.t : -1;
+        if (moving && s.hero && s.hero.state === 'playing' && Math.abs(s.hero.t - predicted) > HERO_DRIFT_S) {
+          heroSent = null; // force a resend with the real clock
+          markDirty();
+        }
+      }
+    } catch {
+      /* never throw from a timer */
+    }
+  }
+
+  function capture(): UiState {
+    // While the leader is in the native player nothing about the page is shared (followers are in SyncPlay playback).
+    return captureState(host.root, host.owning() && !nativePlayerPresent());
+  }
+
+  function markDirty(): void {
+    if (!leading) return;
+    dirty = true;
+    if (flushT !== undefined || sending) return;
+    flushT = setTimeout(() => void flush(), Math.max(0, lastSentAt + SEND_MIN_MS - Date.now()));
+  }
+
+  async function flush(): Promise<void> {
+    flushT = undefined;
+    if (!leading || !dirty) return;
+    dirty = false;
+    let state: UiState;
+    try {
+      state = capture();
+    } catch {
+      return;
+    }
+    lastHash = location.hash;
+    const k = stateKey(state);
+    if (k === lastKey && heroSent) return; // nothing changed (the trailer clock is checked by leaderTick)
+    const my = gen;
+    sending = true;
+    try {
+      await api.togetherPost({ ...state, at: Date.now() });
+      if (my !== gen) return;
+      lastKey = k;
+      heroSent = { t: state.hero ? state.hero.t : 0, at: Date.now(), playing: !!state.hero && state.hero.state === 'playing' };
+    } catch (e) {
+      if (my !== gen) return;
+      const status = e instanceof ApiError ? e.status : 0;
+      if (status === 403 || status === 409 || status === 401) {
+        // not the leader (any more) or not in the party: stop sending and ask the server what we are now
+        setLeading(false, false);
+        clearTimeout(timer);
+        timer = undefined;
+        void poll();
+        return;
+      }
+      if (status === 400) return; // a state the server refuses would be refused again: wait for the next change
+      dirty = true; // a blip: try again a little later with whatever is newest then
+      lastSentAt = Date.now() + SEND_RETRY_MS;
+    } finally {
+      sending = false;
+      lastSentAt = Math.max(lastSentAt, Date.now());
+      if (dirty && leading) markDirty();
+    }
+  }
+
+  // passive, rAF-throttled: the page and every row strip (scroll does not bubble, so listen in the capture phase)
+  host.root.addEventListener(
+    'scroll',
+    () => {
+      if (!leading || scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        markDirty();
+      });
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(MIRROR_EVENT, () => markDirty());
 
   function schedule(ms: number): void {
     clearTimeout(timer);
@@ -180,5 +313,6 @@ export function createTogether(host: TogetherHost): Together {
       if (me && me.groupId) homeBroken = me.groupId;
     },
     leaderName,
+    changed: () => markDirty(),
   };
 }

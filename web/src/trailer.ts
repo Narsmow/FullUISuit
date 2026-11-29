@@ -10,6 +10,7 @@ interface YTPlayer {
   pauseVideo(): void;
   seekTo(seconds: number, allowSeekAhead: boolean): void;
   destroy(): void;
+  getCurrentTime?(): number;
 }
 interface YTNamespace {
   Player: new (el: HTMLElement, opts: Record<string, unknown>) => YTPlayer;
@@ -309,4 +310,27 @@ export function replayTrailer(owner: unknown): boolean {
     p.playVideo();
   });
   return true;
+}
+
+// ---- watch party: the leader's trailer clock, replayed on followers -------------------------
+/** True once this owner's player is ready (its methods exist). */
+export function trailerReady(owner: unknown): boolean {
+  return !!active && active.owner === owner && active.ready && !!active.player;
+}
+
+/** Seconds into this owner's trailer (0 when unknown). */
+export function trailerTime(owner: unknown): number {
+  if (!active || active.owner !== owner || !active.ready || !active.player) return 0;
+  try {
+    const t = active.player.getCurrentTime ? active.player.getCurrentTime() : 0;
+    return typeof t === 'number' && isFinite(t) && t > 0 ? t : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Jump this owner's trailer to `seconds` (drift correction for a follower). */
+export function seekTrailer(owner: unknown, seconds: number): void {
+  if (!active || active.owner !== owner || !isFinite(seconds)) return;
+  call(active, (p) => p.seekTo(Math.max(0, seconds), true));
 }
