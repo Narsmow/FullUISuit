@@ -407,7 +407,7 @@ function setupVideo() {
 document.getElementById('nativeNext').addEventListener('click', function () { window.__player.nextClicks++; });
 // Dashboard.logout() is what jellyfin-web uses: clears the session and navigates to the login page.
 window.Dashboard = { logout: function () { window.__logout++; window.__token = null; location.hash = '#/login'; return Promise.resolve(); } };
-function route() {
+function route(noViewshow) {
   var h = location.hash;
   document.getElementById('nativeHome').hidden = !/^#\\/(home|$)/.test(h) && h !== '';
   document.getElementById('nativeDetails').hidden = h.indexOf('#/details') !== 0;
@@ -417,9 +417,43 @@ function route() {
   document.getElementById('nativeVideo').hidden = h.indexOf('#/video') !== 0;
   if (h.indexOf('#/video') === 0 && !wasVideo) setupVideo();
   if (h.indexOf('#/video') !== 0) { var ov = document.querySelector('#nativeVideo video'); if (ov) ov.remove(); }
-  document.dispatchEvent(new CustomEvent('viewshow', { bubbles: true }));
+  if (!noViewshow) document.dispatchEvent(new CustomEvent('viewshow', { bubbles: true }));
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', function () { route(); });
+// jellyfin-web's own event bus (window.Events): ApiClient websocket messages are relayed as Events.trigger(ApiClient, 'message', [msg]).
+window.Events = {
+  on: function (o, n, f) { o.__cb = o.__cb || {}; (o.__cb[n] = o.__cb[n] || []).push(f); },
+  off: function (o, n, f) { if (o.__cb && o.__cb[n]) o.__cb[n] = o.__cb[n].filter(function (x) { return x !== f; }); },
+  trigger: function (o, n, args) { ((o.__cb || {})[n] || []).slice().forEach(function (f) { f.apply(null, [{ type: n }].concat(args || [])); }); }
+};
+// What a SyncPlay follower really sees in jellyfin-web 10.11: the video plugin inserts a body-first
+// .videoPlayerContainer (z-index 1000), then react-router does history.push('/video') = pushState, which fires NO hashchange.
+// With autoplay blocked the 'playing' event never comes, so the route never changes at all.
+window.__syncPlay = {
+  start: function (o) {
+    o = o || {};
+    window.Events.trigger(window.ApiClient, 'message', [{ MessageType: 'SyncPlayGroupUpdate', Data: { Type: 'PlayQueue' } }]);
+    var c = document.createElement('div');
+    c.className = 'videoPlayerContainer videoPlayerContainer-onTop';
+    c.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:1000;background:#000';
+    var v = document.createElement('video'); v.className = 'htmlvideoplayer'; v.preload = 'none';
+    v.setAttribute('src', location.origin + BASE + '/Videos/${G('m1')}/stream.mp4?static=true');
+    c.appendChild(v);
+    document.body.insertBefore(c, document.body.firstChild);
+    if (o.navigate === false) return;
+    setTimeout(function () {
+      history.pushState(null, '', '#/video');
+      c.classList.remove('videoPlayerContainer-onTop');
+      route(o.viewshow === false);
+    }, o.delay || 50);
+  },
+  stop: function (o) {
+    o = o || {};
+    var c = document.querySelector('.videoPlayerContainer'); if (c) c.remove();
+    history.pushState(null, '', '#/home');
+    route(o.viewshow === false);
+  }
+};
 if (!location.hash) location.hash = ${JSON.stringify(user ? '#/home' : '#/login')};
 </script>
 <script src="${o.base}/fullui.js"></script>

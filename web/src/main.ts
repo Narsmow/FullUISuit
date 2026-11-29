@@ -7,6 +7,7 @@ import { createNav } from './nav';
 import { setAttribution } from './attribution';
 import { errorState, homePage, myServerPage, rowPage, searchPage, skeleton, type Page } from './pages';
 import { createPlayerAssist } from './playerAssist';
+import { isSyncPlayMessage, nativePlayerPresent } from './nativePlayer';
 import { installSpatial } from './spatial';
 import { resetStore, setNavigator, setOnMutate, setToast } from './store';
 import { setTrailersEnabled, stopTrailer } from './trailer';
@@ -18,6 +19,8 @@ const HOME_TTL_MS = 60000;
 const FAIL_BACKOFF_MS = 60000;
 /** After a hash change to a native page, keep our overlay until that page's `viewshow` (or this long). */
 const RELEASE_GRACE_MS = 800;
+/** While FullUI owns the screen, how often to re-check for navigations that fire no event (pushState) or a player. */
+const WATCH_MS = 400;
 const STATUS_WAIT_MS = 1500;
 const BOOT_POLL_MS = 300;
 const BOOT_POLL_MAX_MS = 120000;
@@ -207,6 +210,7 @@ function start(): void {
   function release(): void {
     clearTimeout(releaseT);
     releaseT = undefined;
+    stopWatch();
     if (!owning && !renderedKey) {
       nav.stop();
       return updateBanner();
@@ -315,6 +319,46 @@ function start(): void {
     }
   }
 
+  // jellyfin-web navigates with history.pushState (no hashchange) and SyncPlay / remote control can start the native
+  // player without any click in FullUI. While we own the screen, re-check cheaply so we always get out of the way.
+  let watchT: ReturnType<typeof setInterval> | undefined;
+  let watchedHash = location.hash;
+  function startWatch(): void {
+    if (watchT !== undefined) return;
+    watchedHash = location.hash;
+    watchT = setInterval(() => {
+      try {
+        if (!owning) return stopWatch();
+        if (location.hash !== watchedHash || nativePlayerPresent()) {
+          watchedHash = location.hash;
+          sync();
+        }
+      } catch {
+        /* never throw from a timer */
+      }
+    }, WATCH_MS);
+  }
+  function stopWatch(): void {
+    if (watchT !== undefined) clearInterval(watchT);
+    watchT = undefined;
+  }
+
+  // Best-effort early signal: jellyfin-web relays websocket messages through window.Events on the ApiClient.
+  let hookedClient: unknown = null;
+  function hookSyncPlay(): void {
+    try {
+      const events = (window as unknown as { Events?: { on?: (o: unknown, n: string, f: (e: unknown, m: unknown) => void) => void } }).Events;
+      const c = window.ApiClient;
+      if (!events?.on || !c || hookedClient === c) return;
+      hookedClient = c;
+      events.on(c, 'message', (_e, msg) => {
+        if (isSyncPlayMessage(msg)) setTimeout(() => sync(), 0);
+      });
+    } catch {
+      /* the hook is optional: the player watcher below is what guarantees correctness */
+    }
+  }
+
   function sync(force = false, viaViewshow = false): void {
     try {
       checkSession();
@@ -326,6 +370,9 @@ function start(): void {
         return release();
       }
       if (!hasSession() || classic) return release();
+      hookSyncPlay();
+      // The native player is on screen (started by us, SyncPlay, remote control...): never cover it, whatever the URL.
+      if (nativePlayerPresent()) return release();
       if (route.kind === 'native') {
         // Keep the overlay up until the native page has actually appeared (no flash of the classic home).
         if (owning && !viaViewshow) {
@@ -339,6 +386,7 @@ function start(): void {
       if (route.kind === 'home' && Date.now() - homeFailedAt < FAIL_BACKOFF_MS) return release();
       const key = route.kind === 'row' ? 'row:' + route.q : route.kind;
       owning = true;
+      startWatch();
       document.documentElement.classList.add(OWN_CLASS);
       root.classList.remove('fui-hidden');
       nav.setActive(route.kind);
@@ -356,7 +404,7 @@ function start(): void {
 
   setNavigator((kind, q) => go(kind, q));
   installSpatial(root, {
-    isActive: () => owning && !root.classList.contains('fui-hidden'),
+    isActive: () => owning && !root.classList.contains('fui-hidden') && !nativePlayerPresent(),
     closeMenus: () => nav.closeMenus(),
     back: () => {
       if (current.kind !== 'home' && owning) {
@@ -371,6 +419,26 @@ function start(): void {
   window.addEventListener('popstate', () => sync());
   // jellyfin-web fires viewshow on every page swap.
   document.addEventListener('viewshow', () => sync(false, true), true);
+  // The Navigation API (where available) reports pushState navigations that hashchange misses.
+  try {
+    const navApi = (window as unknown as { navigation?: EventTarget }).navigation;
+    navApi?.addEventListener('navigatesuccess', () => sync());
+  } catch {
+    /* optional */
+  }
+  // The player container is a direct child of <body>: react the moment it appears or goes away.
+  try {
+    let playerWasPresent = nativePlayerPresent();
+    new MutationObserver(() => {
+      const present = nativePlayerPresent();
+      if (present !== playerWasPresent) {
+        playerWasPresent = present;
+        sync();
+      }
+    }).observe(document.body, { childList: true });
+  } catch {
+    /* optional: the watcher still covers it */
+  }
   sync();
 }
 

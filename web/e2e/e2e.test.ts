@@ -288,8 +288,9 @@ describe('cards', () => {
     await homeReady(page);
     await card(page, G('a3')).click();
     await page.waitForFunction((id) => location.hash.startsWith('#/details?id=' + id), G('a3'));
-    expect(await page.locator('#nativeDetails').isVisible()).toBe(true);
-    expect(await page.locator('#nativeHeader').isVisible()).toBe(true);
+    // location.hash updates synchronously but hashchange is delivered in a later task: wait for the page swap itself.
+    await page.locator('#nativeDetails').waitFor({ state: 'visible', timeout: 2000 });
+    await page.locator('#nativeHeader').waitFor({ state: 'visible', timeout: 2000 });
     await page.goBack();
     await homeReady(page);
     await page.locator('.fui-hero-more').click();
@@ -674,9 +675,10 @@ describe('session: sign out, user switch, pre-login (B-08, B-09, B-33)', () => {
     await page.click('.fui-menu-item:has-text("Sign out")');
     await page.waitForFunction(() => location.hash === '#/login');
     expect(await page.evaluate(() => (window as any).__logout)).toBe(1);
+    // hashchange (which swaps the native page) is delivered a task after location.hash changes
+    await page.locator('#nativeLogin').waitFor({ state: 'visible', timeout: 2000 });
+    await page.locator('#nativeHeader').waitFor({ state: 'visible', timeout: 2000 });
     expect(await page.locator(root).isVisible()).toBe(false);
-    expect(await page.locator('#nativeLogin').isVisible()).toBe(true);
-    expect(await page.locator('#nativeHeader').isVisible()).toBe(true);
     // our polling stopped: no more FullUI requests with a dead token
     const n = mock.calls.length;
     await page.waitForTimeout(600);
@@ -1876,5 +1878,111 @@ describe('only known endpoints are called (new server endpoints are feature-dete
     await page.waitForTimeout(500);
     const known = /^(Status|Home|MyServer|Notifications|Search\?q=.*|Rate|MyList|Vote|Notifications\/Read|Item\/.*)$/;
     expect(mock.calls.map((c) => c.path).filter((p) => !known.test(p))).toEqual([]);
+  });
+});
+
+describe('watch together: SyncPlay followers are never stuck behind FullUI', () => {
+  const owning = (page: Page) =>
+    page.evaluate(() => document.documentElement.classList.contains('fui-owns') && !document.getElementById('fullui-root')!.classList.contains('fui-hidden'));
+  const released = (page: Page) =>
+    page.waitForFunction(
+      () => !document.documentElement.classList.contains('fui-owns') && document.getElementById('fullui-root')!.classList.contains('fui-hidden'),
+      undefined,
+      { timeout: 1000 },
+    );
+  type SP = { __syncPlay: { start(o?: object): void; stop(o?: object): void } };
+
+  it('steps aside when the leader starts a movie (pushState to #/video, with viewshow)', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start());
+    await released(page);
+    await page.waitForFunction(() => location.hash === '#/video' && !document.getElementById('nativeVideo')!.hidden);
+    noConsoleErrors();
+  });
+
+  it('steps aside even when no hashchange and no viewshow ever fire', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start({ viewshow: false }));
+    await released(page);
+    noConsoleErrors();
+  });
+
+  it('steps aside when the player appears but the URL stays on #/home (autoplay blocked)', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start({ navigate: false }));
+    await released(page);
+    expect(await page.evaluate(() => location.hash)).toBe('#/home');
+    // the native player is visible, not covered by us
+    const top = await page.evaluate(() => {
+      const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      return el?.closest('.videoPlayerContainer') ? 'player' : el?.closest('#fullui-root') ? 'fullui' : 'other';
+    });
+    expect(top).toBe('player');
+    noConsoleErrors();
+  });
+
+  it('does not take the screen back on a home viewshow while the player is up', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start({ navigate: false }));
+    await released(page);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('viewshow', { bubbles: true })));
+    await page.waitForTimeout(700);
+    expect(await owning(page)).toBe(false);
+  });
+
+  it('listens to SyncPlay websocket messages through jellyfin-web\'s Events bus', async () => {
+    const page = await open();
+    await homeReady(page);
+    const subscribed = await page.evaluate(
+      () => ((window.ApiClient as unknown as { __cb?: Record<string, unknown[]> }).__cb?.message ?? []).length,
+    );
+    expect(subscribed).toBeGreaterThan(0);
+  });
+
+  it('leaves arrow keys and Back to the native player', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start({ navigate: false }));
+    await released(page);
+    await page.evaluate(() => {
+      (window as unknown as { __keys: string[] }).__keys = [];
+      document.addEventListener('keydown', (e) => (window as unknown as { __keys: string[] }).__keys.push(e.key + (e.defaultPrevented ? ':blocked' : '')));
+    });
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Escape');
+    expect(await page.evaluate(() => (window as unknown as { __keys: string[] }).__keys)).toEqual(['ArrowRight', 'Escape']);
+    expect(await page.evaluate(() => location.hash)).toBe('#/home');
+  });
+
+  it('takes the screen back once playback ends and jellyfin returns home', async () => {
+    const page = await open();
+    await homeReady(page);
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.start());
+    await released(page);
+    await page.waitForFunction(() => location.hash === '#/video'); // the player route has opened
+    await page.evaluate(() => (window as unknown as SP).__syncPlay.stop({ viewshow: false }));
+    await page.waitForFunction(() => document.documentElement.classList.contains('fui-owns'), undefined, { timeout: 1500 });
+    await homeReady(page);
+    noConsoleErrors();
+  });
+
+  it('CSS backstop: the overlay is hidden whenever a player container exists, even if the script missed it', async () => {
+    const page = await open();
+    await homeReady(page);
+    const display = await page.evaluate(() => {
+      const c = document.createElement('div');
+      c.className = 'videoPlayerContainer';
+      document.body.insertBefore(c, document.body.firstChild);
+      // read synchronously, before any MutationObserver / timer of ours can run
+      const d = getComputedStyle(document.getElementById('fullui-root')!).display;
+      const pages = getComputedStyle(document.querySelector('.mainAnimatedPages')!).display;
+      return { d, pages };
+    });
+    expect(display.d).toBe('none');
+    expect(display.pages).not.toBe('none');
   });
 });

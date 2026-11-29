@@ -15,17 +15,38 @@
   background-color: var(--fullui-accent);
 }
 
-/* ---- hide the native chrome ONLY while FullUI owns the route ---- */
-html.fui-owns .skinHeader,
-html.fui-owns .mainDrawer,
-html.fui-owns .MuiAppBar-root,
-html.fui-owns .MuiDrawer-root,
-html.fui-owns .mainAnimatedPages,
-html.fui-owns .backgroundContainer {
-  display: none !important;
+/* ---- hide the native chrome ONLY while FullUI owns the route ----
+   ...and never while jellyfin-web's own video player is on screen (SyncPlay, remote control or our Play button can
+   start it without any route change we hear about). This is the CSS backstop for the JS release logic: even if the
+   script misses the player, the overlay steps aside and the native page / player controls stay visible. */
+@supports selector(:has(a)) {
+  html.fui-owns:not(:has(.videoPlayerContainer)) .skinHeader,
+  html.fui-owns:not(:has(.videoPlayerContainer)) .mainDrawer,
+  html.fui-owns:not(:has(.videoPlayerContainer)) .MuiAppBar-root,
+  html.fui-owns:not(:has(.videoPlayerContainer)) .MuiDrawer-root,
+  html.fui-owns:not(:has(.videoPlayerContainer)) .mainAnimatedPages,
+  html.fui-owns:not(:has(.videoPlayerContainer)) .backgroundContainer {
+    display: none !important;
+  }
+  html.fui-owns:not(:has(.videoPlayerContainer)) body {
+    overflow: hidden;
+  }
+  html:has(.videoPlayerContainer) #fullui-root {
+    display: none !important;
+  }
 }
-html.fui-owns body {
-  overflow: hidden;
+@supports not selector(:has(a)) {
+  html.fui-owns .skinHeader,
+  html.fui-owns .mainDrawer,
+  html.fui-owns .MuiAppBar-root,
+  html.fui-owns .MuiDrawer-root,
+  html.fui-owns .mainAnimatedPages,
+  html.fui-owns .backgroundContainer {
+    display: none !important;
+  }
+  html.fui-owns body {
+    overflow: hidden;
+  }
 }
 
 .fui-hidden {
