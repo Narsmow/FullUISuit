@@ -1,0 +1,31 @@
+{
+  "seq": 1,
+  "leaderName": "sam",
+  "state": {
+    "at": 1780315200000,
+    "route": {
+      "kind": "home"
+    },
+    "scroll": {
+      "rowId": "toppicks",
+      "index": 3,
+      "frac": 0.25,
+      "y": 0.42
+    },
+    "rows": {
+      "toppicks": {
+        "index": 3,
+        "frac": 0.25
+      }
+    },
+    "expanded": {
+      "rowId": "toppicks",
+      "itemId": "00000006000000000000000000000001"
+    },
+    "hero": {
+      "state": "playing",
+      "muted": true,
+      "t": 12.4
+    }
+  }
+}

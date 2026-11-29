@@ -12,6 +12,7 @@ using Jellyfin.Plugin.FullUI.Metrics;
 using Jellyfin.Plugin.FullUI.Ops;
 using Jellyfin.Plugin.FullUI.Recs;
 using Jellyfin.Plugin.FullUI.Services;
+using Jellyfin.Plugin.FullUI.Together;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -136,6 +137,27 @@ public class ContractFixtureTests : IDisposable
         // ---- Title details (series and movie)
         files["item-details-series.json"] = await Body(_w.DetailsCtl().Details(FixtureWorld.Id(31)));
         files["item-details-movie.json"] = await Body(_w.DetailsCtl().Details(FixtureWorld.Id(8)));
+
+        // ---- Watch party: the viewer leads a SyncPlay group, a follower who may not see two of the viewer's titles follows.
+        {
+            var groups = new FakeSyncPlayGroups();
+            groups.Join(viewer, "sam", "dev-sam", TogetherTests.Group1);
+            groups.Join(TogetherTests.Follower, "kim", "dev-kim", TogetherTests.Group1);
+            var catalog = new PerUserCatalog(_w.Items);
+            catalog.Hidden[TogetherTests.Follower] = new HashSet<Guid> { FixtureWorld.Id(8), FixtureWorld.Id(10) };
+            var together = new HomeService(_ts.Store, catalog, NullLogger<HomeService>.Instance, _w.Config, _w.NextUp);
+            using var parties = new PartyStore(groups, NullLogger<PartyStore>.Instance);
+            TogetherController As(Guid user, string device, string? body = null) => TogetherTests.Build(groups, parties, together, catalog, _ts.Store, user, device, body);
+            const string uiState = """
+                {"state":{"at":1780315200000,"route":{"kind":"home"},"scroll":{"rowId":"toppicks","index":3,"frac":0.25,"y":0.42},
+                "rows":{"toppicks":{"index":3,"frac":0.25}},"expanded":{"rowId":"toppicks","itemId":"00000006000000000000000000000001"},
+                "hero":{"state":"playing","muted":true,"t":12.4}}}
+                """;
+            await As(viewer, "dev-sam", uiState).PostState(default);
+            files["together-me.json"] = await Body(As(TogetherTests.Follower, "dev-kim").Me());
+            files["together-state.json"] = await Body(await As(TogetherTests.Follower, "dev-kim").GetState(0, 0, default));
+            files["together-home.json"] = await Body(As(TogetherTests.Follower, "dev-kim").Home());
+        }
 
         // ---- Error shapes
         // RFC 7807 problem, 4xx (an out-of-range rating) and 5xx (the library cannot be read).

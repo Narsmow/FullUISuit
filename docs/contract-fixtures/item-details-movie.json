@@ -29,7 +29,8 @@
     "matchPercent": 82,
     "reason": "Pick up where you left off",
     "seriesLabel": null,
-    "minutesLeft": 98
+    "minutesLeft": 98,
+    "placeholder": false
   },
   "tagline": "Mankind was born on Earth. It was never meant to die here.",
   "seasons": [],
@@ -106,7 +107,8 @@
       "matchPercent": 73,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000006000000000000000000000001",
@@ -136,7 +138,8 @@
       "matchPercent": 90,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000005000000000000000000000001",
@@ -166,7 +169,8 @@
       "matchPercent": 44,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000026000000000000000000000001",
@@ -196,7 +200,8 @@
       "matchPercent": 69,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000007000000000000000000000001",
@@ -224,7 +229,8 @@
       "matchPercent": 52,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000001f000000000000000000000001",
@@ -256,7 +262,8 @@
       "matchPercent": 78,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000012000000000000000000000001",
@@ -284,7 +291,8 @@
       "matchPercent": 86,
       "reason": "Similar to Interstellar",
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     }
   ]
 }

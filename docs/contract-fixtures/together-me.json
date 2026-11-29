@@ -1,0 +1,11 @@
+{
+  "inParty": true,
+  "groupId": "67000000000000000000000000000001",
+  "groupName": "Movie night",
+  "leaderName": "sam",
+  "isLeader": false,
+  "members": [
+    "sam",
+    "kim"
+  ]
+}

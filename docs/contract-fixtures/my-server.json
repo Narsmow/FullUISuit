@@ -31,7 +31,8 @@
       "matchPercent": 78,
       "reason": "Pick up where you left off",
       "seriesLabel": "S2:E5",
-      "minutesLeft": 32
+      "minutesLeft": 32,
+      "placeholder": false
     },
     {
       "id": "00000008000000000000000000000001",
@@ -63,7 +64,8 @@
       "matchPercent": 82,
       "reason": "Pick up where you left off",
       "seriesLabel": null,
-      "minutesLeft": 98
+      "minutesLeft": 98,
+      "placeholder": false
     }
   ],
   "myList": [
@@ -95,7 +97,8 @@
       "matchPercent": 69,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "0000000a000000000000000000000001",
@@ -127,7 +130,8 @@
       "matchPercent": 95,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     },
     {
       "id": "00000005000000000000000000000001",
@@ -157,7 +161,8 @@
       "matchPercent": 44,
       "reason": null,
       "seriesLabel": null,
-      "minutesLeft": null
+      "minutesLeft": null,
+      "placeholder": false
     }
   ],
   "wanted": [

@@ -27,7 +27,8 @@ public sealed record ItemCard(
     int? MatchPercent = null,     // 1..99, calibrated from the ranker score; null when unknown (cold start)
     string? Reason = null,        // short plain-English why, e.g. "Because you watched Dark"
     string? SeriesLabel = null,   // continue-watching label such as "S2:E5", null for movies
-    int? MinutesLeft = null);     // minutes remaining when resumable
+    int? MinutesLeft = null,      // minutes remaining when resumable
+    bool Placeholder = false);    // a blank slot in a mirrored watch-party Home (a title this person may not see): no name, no images
 
 public sealed record ComingSoonCard(
     int TmdbId,
