@@ -1468,3 +1468,9 @@ html.fui-owns.fui-syncmenu .skinHeader {
     display: block !important;
   }
 }
+/* the "browsing on your own" banner never covers the native player */
+@supports selector(:has(a)) {
+  html:has(.videoPlayerContainer) .fui-party-banner {
+    display: none !important;
+  }
+}

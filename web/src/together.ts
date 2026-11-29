@@ -11,7 +11,7 @@ import { nativePlayerPresent } from './nativePlayer';
 import { createReplay } from './replay';
 import { setPassiveHover } from './card';
 import { toast } from './store';
-import { openSyncMenu } from './syncMenu';
+import { nativeDialogOpen, openSyncMenu } from './syncMenu';
 import { SseParser } from './sse';
 import type { RouteKind, TogetherMe, TogetherState, UiState } from './types';
 
@@ -147,6 +147,7 @@ export function createTogether(host: TogetherHost): Together {
   const leaderName = () => (me && me.leaderName) || t('together.host');
 
   function render(): void {
+    renderBanner();
     const r = role();
     chip.classList.toggle('fui-hidden', r === 'none');
     chip.classList.toggle('leading', r === 'leader');
@@ -343,9 +344,49 @@ export function createTogether(host: TogetherHost): Together {
   /** The newest state could not be shown yet (in the player, or a page change is under way). */
   let pending = false;
   let driftT: ReturnType<typeof setInterval> | undefined;
-  const mirroring = () => following() && receiving;
+  /** The follower took over (scrolled, clicked, typed): mirroring waits until they choose to follow again. */
+  let paused = false;
+  const mirroring = () => following() && receiving && !paused;
+
+  const bannerText = h('span', { text: t('together.paused') });
+  const bannerBtn = h('button', { type: 'button', class: 'fui-banner-btn' });
+  const banner = h('div', { class: 'fui-banner fui-party-banner fui-hidden', role: 'status' }, bannerText, bannerBtn);
+  bannerBtn.addEventListener('click', () => setPaused(false));
+  document.body.appendChild(banner);
+
+  function setPaused(on: boolean): void {
+    if (on === paused) return;
+    paused = on;
+    renderBanner();
+    updateMirroring();
+    if (!on) replayLatest(); // straight back to the leader's newest screen
+  }
+
+  function renderBanner(): void {
+    const show = paused && following();
+    banner.classList.toggle('fui-hidden', !show);
+    if (show) bannerBtn.textContent = t('together.resume', { name: leaderName() });
+  }
+
+  // Real input from the follower (never our own scrolls, which fire only `scroll`): they are browsing on their own now.
+  // Passive listeners: nothing is ever blocked, the click or key still does what it always does.
+  const onInput = (e: Event) => {
+    try {
+      if (!e.isTrusted || !following() || !receiving || paused) return;
+      const target = e.target as Node | null;
+      if (target && (chip.contains(target) || banner.contains(target) || menuButton.contains(target))) return;
+      // the native player or a native dialog (SyncPlay menu) on screen: that is not browsing away from the leader
+      if (nativePlayerPresent() || nativeDialogOpen()) return;
+      setPaused(true);
+    } catch {
+      /* never break the follower's own input */
+    }
+  };
+  for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown']) window.addEventListener(ev, onInput, { capture: true, passive: true });
 
   function updateMirroring(): void {
+    if (!following()) paused = false; // leaving the party or Stop following ends the pause too
+    renderBanner();
     const on = mirroring();
     setPassiveHover(on);
     if (on && driftT === undefined) driftT = setInterval(driftCheck, DRIFT_CHECK_MS);

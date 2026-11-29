@@ -2586,3 +2586,69 @@ describe('watch party: replay respects the follower\'s own settings', () => {
     noConsoleErrors();
   });
 });
+
+describe('watch party: the follower stays in control', () => {
+  const DUNE = '00000006000000000000000000000001';
+  async function pair() {
+    await party({ members: ['tok', 'tok2'] });
+    const leader = await openAs('tok');
+    await homeReady(leader);
+    const follower = await openAs('tok2');
+    await homeReady(follower);
+    await expect.poll(() => mock.streamsOpen).toBe(1);
+    return { leader, follower };
+  }
+  const banner = (p: Page) => p.locator('.fui-party-banner');
+
+  it('scrolling on their own pauses mirroring with a banner; Follow again jumps back to the leader\'s screen', async () => {
+    const { leader, follower } = await pair();
+    expect(await banner(follower).isVisible()).toBe(false);
+    await follower.mouse.move(600, 500);
+    await follower.mouse.wheel(0, 400);
+    await banner(follower).waitFor({ state: 'visible' });
+    expect(await banner(follower).textContent()).toBe("You're browsing on your ownFollow Sam again");
+    // the leader moves on; the follower stays where they are
+    await leader.click('.fui-tab[data-kind="shows"]');
+    await expect.poll(() => (mock.partyState as UiState | null)?.route?.kind).toBe('shows');
+    await follower.waitForTimeout(600);
+    expect(await follower.locator('.fui-tab.active').getAttribute('data-kind')).toBe('home');
+    // our own programmatic scrolls never count as input: Follow again re-applies the newest snapshot
+    await follower.click('.fui-party-banner .fui-banner-btn');
+    await follower.waitForSelector('.fui-tab.active[data-kind="shows"]', { timeout: 2000 });
+    expect(await banner(follower).isVisible()).toBe(false);
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
+    expect(await banner(follower).isVisible()).toBe(false);
+    noConsoleErrors();
+  });
+
+  it('a key press pauses too, and the follower\'s own clicks are never blocked', async () => {
+    const { follower } = await pair();
+    await follower.keyboard.press('ArrowDown');
+    await banner(follower).waitFor({ state: 'visible' });
+    await follower.click('.fui-party-banner .fui-banner-btn');
+    await banner(follower).waitFor({ state: 'hidden' });
+    // a click on a card does what it always does (opens the title), and pauses mirroring
+    await card(follower, DUNE).click();
+    await follower.waitForFunction((id) => location.hash === '#/details?id=' + id, DUNE);
+    await banner(follower).waitFor({ state: 'visible' });
+    noConsoleErrors();
+  });
+
+  it('leaving the party restores the follower\'s own Home and normal behaviour', async () => {
+    const { follower } = await pair();
+    await follower.mouse.move(600, 500);
+    await follower.mouse.wheel(0, 300);
+    await banner(follower).waitFor({ state: 'visible' });
+    mock.endParty();
+    await follower.waitForSelector('.fui-party', { state: 'hidden', timeout: 8000 });
+    await banner(follower).waitFor({ state: 'hidden' });
+    await follower.waitForSelector('.fui-row-title:has-text("Top Picks for Alex")');
+    await follower.waitForTimeout(500);
+    expect(mock.streamsOpen).toBe(0);
+    // cards expand on hover again
+    await card(follower, G('a1')).hover();
+    await follower.waitForSelector(`.fui-card.expanded[data-id="${G('a1')}"]`);
+    noConsoleErrors(/409/); // the stream/long-poll answer 409 once the group is gone (the browser logs that)
+  });
+});
