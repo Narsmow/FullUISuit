@@ -2325,6 +2325,9 @@ describe('watch party: a follower receives the leader\'s screen', () => {
     await scrollLeader(leader, 600);
     await expect.poll(() => mock.partySeq).toBeGreaterThan(sinceOf(statePolls().slice(-1)[0]));
     await expect.poll(() => sinceOf(statePolls().slice(-1)[0])).toBe(mock.partySeq);
+    // and the screen follows through it
+    await leader.click('.fui-tab[data-kind="movies"]');
+    await follower.waitForSelector('.fui-tab.active[data-kind="movies"]', { timeout: 2000 });
     noConsoleErrors(/500/);
   });
 
