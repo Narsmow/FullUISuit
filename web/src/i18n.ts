@@ -109,6 +109,10 @@ export const EN = {
   'together.paused': "You're browsing on your own",
   'together.resume': 'Follow {name} again',
   'together.host': 'the host',
+  'together.open': 'Watch party',
+  'together.openTitle': 'Start, join or leave a watch party (SyncPlay)',
+  'together.menuMissing': 'The watch party menu is not available here. Choose "Use classic view", then the group icon at the top.',
+  'together.menuOff': "Watch parties (SyncPlay) aren't turned on for your account. Ask whoever runs your server.",
 
   // ---- time ----
   'time.justNow': 'just now',

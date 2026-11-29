@@ -2209,3 +2209,76 @@ describe('watch party: the leader shares the screen', () => {
     noConsoleErrors(/403/);
   });
 });
+
+describe('watch party: opening jellyfin-web\'s own SyncPlay menu from FullUI', () => {
+  type SM = { __syncMenu: { opened: number; action: string | null; pos: { left: number; top: number } | null } };
+  const menu = (page: Page) => page.evaluate(() => (window as unknown as SM).__syncMenu);
+
+  it('the Watch party button opens the native group menu above FullUI, next to the top right, and its keys work', async () => {
+    const page = await open();
+    await homeReady(page);
+    const btn = page.locator('.fui-party-open');
+    expect(await btn.isVisible()).toBe(true); // always there when signed in, also outside a party
+    expect(await btn.textContent()).toBe('Watch party');
+    await btn.click();
+    await page.waitForSelector('.dialogContainer .actionSheet');
+    const m = await menu(page);
+    expect(m.opened).toBe(1);
+    // positioned from the native header button (laid out invisibly for the moment), not stuck in the corner
+    expect(m.pos!.left).toBeGreaterThan(1280 / 2);
+    // above our overlay: the topmost element at the sheet's centre is the sheet
+    const top = await page.evaluate(() => {
+      const r = document.querySelector('.actionSheet')!.getBoundingClientRect();
+      return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.actionSheet');
+    });
+    expect(top).toBe(true);
+    // FullUI still owns the page, and the native header is not shown once the sheet is placed
+    expect(await page.evaluate(() => document.documentElement.classList.contains('fui-owns'))).toBe(true);
+    await page.waitForFunction(() => !document.documentElement.classList.contains('fui-syncmenu'));
+    expect(await page.locator('#nativeHeader').isVisible()).toBe(false);
+    // arrows reach the sheet (FullUI's D-pad handler stands aside while a native dialog is open)
+    await page.keyboard.press('ArrowDown');
+    expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Join Movie night');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await menu(page)).action).toBe('Join Movie night');
+    await page.waitForSelector('.dialogContainer', { state: 'detached' });
+    await homeReady(page);
+    expect(await page.locator('.fui-tab.active').textContent()).toBe('Home');
+    noConsoleErrors();
+  });
+
+  it('Escape closes the native menu, not the FullUI page', async () => {
+    const page = await open({ hash: '/home?fui=movies' });
+    await page.waitForSelector('.fui-page-movies');
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.dialogContainer .actionSheet');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.dialogContainer', { state: 'detached' });
+    await page.waitForTimeout(300);
+    expect(await page.locator('.fui-tab.active').textContent()).toBe('Movies');
+    noConsoleErrors();
+  });
+
+  it('without the native button, a short message says how to get there', async () => {
+    const page = await open({ setup: (m) => (m.syncButton = 'missing') });
+    await homeReady(page);
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.fui-toast:not(.fui-hidden)');
+    expect(await page.locator('.fui-toast').textContent()).toBe(
+      'The watch party menu is not available here. Choose "Use classic view", then the group icon at the top.',
+    );
+    expect(await page.locator('.dialogContainer').count()).toBe(0);
+    noConsoleErrors();
+  });
+
+  it('when SyncPlay is off for the account, it says so instead of opening anything', async () => {
+    const page = await open({ setup: (m) => (m.syncButton = 'hidden') });
+    await homeReady(page);
+    await page.click('.fui-party-open');
+    await page.waitForSelector('.fui-toast:not(.fui-hidden)');
+    expect(await page.locator('.fui-toast').textContent()).toContain("aren't turned on for your account");
+    await page.waitForTimeout(300);
+    expect((await menu(page)).opened).toBe(0);
+    noConsoleErrors();
+  });
+});

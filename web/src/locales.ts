@@ -6,6 +6,10 @@
 export const LOCALES: Record<string, Record<string, string>> = {
   es: {
     // watch party (machine-assisted)
+    "together.open": "Fiesta de visionado",
+    "together.openTitle": "Crear, unirse o salir de una fiesta de visionado (SyncPlay)",
+    "together.menuMissing": "El menú de la fiesta de visionado no está disponible aquí. Elige \"Usar vista clásica\" y luego el icono de grupo de arriba.",
+    "together.menuOff": "Las fiestas de visionado (SyncPlay) no están activadas para tu cuenta. Pregunta a quien administra tu servidor.",
     "together.leading": "Fiesta de visionado · tú diriges",
     "together.following": "Fiesta de visionado · siguiendo a {name}",
     "together.notFollowing": "Fiesta de visionado · dirige {name}",
@@ -124,6 +128,10 @@ export const LOCALES: Record<string, Record<string, string>> = {
   },
   fr: {
     // watch party (machine-assisted)
+    "together.open": "Soirée ciné",
+    "together.openTitle": "Créer, rejoindre ou quitter une soirée ciné (SyncPlay)",
+    "together.menuMissing": "Le menu de la soirée ciné n'est pas disponible ici. Choisissez « Utiliser la vue classique », puis l'icône de groupe en haut.",
+    "together.menuOff": "Les soirées ciné (SyncPlay) ne sont pas activées pour votre compte. Demandez à la personne qui gère votre serveur.",
     "together.leading": "Soirée ciné · vous menez",
     "together.following": "Soirée ciné · vous suivez {name}",
     "together.notFollowing": "Soirée ciné · {name} mène",
@@ -242,6 +250,10 @@ export const LOCALES: Record<string, Record<string, string>> = {
   },
   de: {
     // watch party (machine-assisted)
+    "together.open": "Watchparty",
+    "together.openTitle": "Eine Watchparty starten, beitreten oder verlassen (SyncPlay)",
+    "together.menuMissing": "Das Watchparty-Menü ist hier nicht verfügbar. Wähle „Klassische Ansicht verwenden“ und dann oben das Gruppensymbol.",
+    "together.menuOff": "Watchpartys (SyncPlay) sind für dein Konto nicht aktiviert. Frag die Person, die deinen Server betreibt.",
     "together.leading": "Watchparty · du leitest",
     "together.following": "Watchparty · du folgst {name}",
     "together.notFollowing": "Watchparty · {name} leitet",

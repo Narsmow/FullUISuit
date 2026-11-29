@@ -1424,3 +1424,47 @@ button.fui-qchip {
     max-width: 60vw;
   }
 }
+.fui-party-open {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.25em 0.6em;
+  border: 0;
+  border-radius: 1em;
+  background: none;
+  color: var(--fui-muted);
+  font: inherit;
+  font-size: 0.85em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fui-party-open .fui-icon {
+  width: 1.3em;
+  height: 1.3em;
+}
+.fui-party-open:hover,
+.fui-party-open:focus-visible {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+@media (max-width: 699px) {
+  .fui-party-open-text {
+    display: none;
+  }
+}
+/* While jellyfin-web's own SyncPlay menu is being opened from our button, its (hidden) header is laid out invisibly so the
+   menu is positioned next to the header button, near the top right, rather than in a corner. Never clickable or visible. */
+html.fui-owns.fui-syncmenu .skinHeader {
+  display: block !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+}
+@supports selector(:has(a)) {
+  html.fui-owns.fui-syncmenu:not(:has(.videoPlayerContainer)) .skinHeader {
+    display: block !important;
+  }
+}

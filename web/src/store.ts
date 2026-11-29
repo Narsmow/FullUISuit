@@ -18,6 +18,10 @@ let toastFn: (msg: string) => void = () => {};
 export function setToast(fn: (msg: string) => void): void {
   toastFn = fn;
 }
+/** Shows a short message in FullUI's toast. */
+export function toast(msg: string): void {
+  toastFn(msg);
+}
 
 let goFn: (kind: RouteKind, q?: string) => void = () => {};
 /** main.ts registers the in-app navigator (switches FullUI pages without a hash change). */

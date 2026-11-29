@@ -131,6 +131,8 @@ export class Mock {
   /** ok = real SSE; fail = 500; close = 200 then ends at once; silent = 200 and never a byte (a buffering proxy). */
   streamMode: 'ok' | 'fail' | 'close' | 'silent' = 'ok';
   keepaliveMs = 15000;
+  /** jellyfin-web's header SyncPlay button: ok, hidden (`.hide`: SyncPlay off for this user) or missing (other layout). */
+  syncButton: 'ok' | 'hidden' | 'missing' = 'ok';
   /** Open event streams (for assertions). */
   streamsOpen = 0;
   private waiters = new Set<() => void>();
@@ -158,6 +160,7 @@ export class Mock {
     this.segments = [];
     this.coreCalls = [];
     this.togetherMissing = false;
+    this.syncButton = 'ok';
     this.party = null;
     this.partySeq = 0;
     this.partyState = null;
@@ -377,7 +380,7 @@ export class Mock {
     }
     if (p === '/' || p === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html' });
-      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang }));
+      res.end(page({ base: this.base, token: this.token, experimental: this.experimental, lang: this.lang, syncButton: this.syncButton }));
       return;
     }
     if (p === '/fullui.js' || p === '/fullui.css') {
@@ -526,6 +529,7 @@ export function leaderHome(): { serverName: string; accentColor: string; rows: H
 }
 
 interface PageOpts {
+  syncButton: 'ok' | 'hidden' | 'missing';
   lang: string;
   base: string;
   token: string | null;
@@ -538,7 +542,11 @@ function page(o: PageOpts): string {
   return `<!doctype html><html lang="${o.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Jellyfin (mock)</title><link rel="stylesheet" href="${o.base}/fullui.css"></head>
 <body style="margin:0;background:#101010;color:#ddd;font-family:sans-serif">
-<div class="skinHeader" id="nativeHeader" style="padding:10px;background:#202020">Native header <a href="#/home">home</a> <a href="#/dashboard">dashboard</a></div>
+<div class="skinHeader" id="nativeHeader" style="padding:10px;background:#202020;position:relative">Native header <a href="#/home">home</a> <a href="#/dashboard">dashboard</a>${
+    o.syncButton === 'missing'
+      ? ''
+      : `<button is="paper-icon-button-light" class="headerSyncButton syncButton headerButton headerButtonRight${o.syncButton === 'hidden' ? ' hide' : ''}" title="SyncPlay" style="position:absolute;right:120px;top:4px;width:40px;height:32px">G</button>`
+  }</div>
 <div class="mainDrawer" id="nativeDrawer">Native drawer</div>
 ${o.experimental ? '<header class="MuiAppBar-root" id="muiAppBar" style="padding:10px;background:#303030">Experimental app bar</header><div class="MuiDrawer-root" id="muiDrawer">Experimental drawer</div>' : ''}
 <div class="mainAnimatedPages" style="padding:20px">
@@ -649,6 +657,45 @@ window.__syncPlay = {
     route(o.viewshow === false);
   }
 };
+// jellyfin-web 10.11 groupSelectionMenu.show(button): after the group list arrives, an action sheet in a body-level
+// .dialogContainer (z-index 999999 !important in dialoghelper.scss), positioned from the button's bounding box exactly like
+// actionSheet.ts getPosition() (a zero box ends up at 10,10), with a same-URL history entry carrying { dialogs: [hash] }.
+window.__syncMenu = { opened: 0, action: null, pos: null };
+(function () {
+  var btn = document.querySelector('.headerSyncButton');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    setTimeout(function () {
+      var box = btn.getBoundingClientRect();
+      var c = document.createElement('div'); c.className = 'dialogContainer';
+      c.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:999999';
+      var dlg = document.createElement('div'); dlg.className = 'actionSheet dialog opened';
+      dlg.style.cssText = 'background:#222;color:#fff;width:160px;padding:8px';
+      ['New group', 'Join Movie night'].forEach(function (label) {
+        var b = document.createElement('button'); b.className = 'actionSheetMenuItem'; b.textContent = label;
+        b.style.cssText = 'display:block;width:100%';
+        b.addEventListener('click', function () { window.__syncMenu.action = label; close(); });
+        dlg.appendChild(b);
+      });
+      c.appendChild(dlg); document.body.appendChild(c);
+      var w = dlg.offsetWidth || 160, hgt = dlg.offsetHeight || 300;
+      var top = box.top + box.height / 2 - hgt / 2, left = box.left + box.width / 2 - w / 2;
+      if (left + w - innerWidth > 0) left -= left + w - innerWidth + 20;
+      if (top + hgt - innerHeight > 0) top -= top + hgt - innerHeight + 20;
+      top = Math.max(top, 10); left = Math.max(left, 10);
+      dlg.style.position = 'fixed'; dlg.style.margin = '0'; dlg.style.left = left + 'px'; dlg.style.top = top + 'px';
+      window.__syncMenu.opened++; window.__syncMenu.pos = { left: left, top: top };
+      history.pushState({ dialogs: ['dlg' + Date.now()] }, '', location.href);
+      dlg.firstChild.focus();
+      function onKey(e) {
+        if (e.key === 'Escape') close();
+        if (e.key === 'ArrowDown') { (document.activeElement.nextSibling || dlg.firstChild).focus(); e.preventDefault(); }
+      }
+      document.addEventListener('keydown', onKey);
+      function close() { document.removeEventListener('keydown', onKey); c.remove(); history.back(); }
+    }, 80);
+  });
+})();
 if (!location.hash) location.hash = ${JSON.stringify(user ? '#/home' : '#/login')};
 </script>
 <script src="${o.base}/fullui.js"></script>

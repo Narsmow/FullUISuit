@@ -4,10 +4,12 @@
 // the event stream must never break normal use. With no party the only traffic is one small GET Together/Me every 5 s while
 // signed in and the tab is visible.
 import { ApiError, api, client, sessionKey } from './api';
-import { h, MIRROR_EVENT } from './dom';
+import { h, icon, ICONS, MIRROR_EVENT } from './dom';
 import { t } from './i18n';
 import { captureState, stateKey } from './mirror';
 import { nativePlayerPresent } from './nativePlayer';
+import { toast } from './store';
+import { openSyncMenu } from './syncMenu';
 import type { TogetherMe, UiState } from './types';
 
 export const ME_POLL_MS = 5000;
@@ -35,6 +37,8 @@ export interface TogetherHost {
 export interface Together {
   /** The nav chip ("Watch party · ..."); hidden when not in a party. */
   chip: HTMLElement;
+  /** The nav button that opens jellyfin-web's own SyncPlay group menu (always there when signed in). */
+  menuButton: HTMLElement;
   /** Call on every route sync: notices sign-in, sign-out and user switches. */
   check(): void;
   role(): Role;
@@ -101,6 +105,20 @@ export function createTogether(host: TogetherHost): Together {
     writeStopped(currentUid(), me.groupId, stopped);
     render();
     host.onFollowChange();
+  });
+
+  // jellyfin-web's SyncPlay button lives in the native header FullUI hides: offer our own way to it.
+  const menuButton = h(
+    'button',
+    { type: 'button', class: 'fui-party-open', 'aria-label': t('together.open'), title: t('together.openTitle') },
+    icon(ICONS.people),
+    h('span', { class: 'fui-party-open-text', text: t('together.open') }),
+  );
+  menuButton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = openSyncMenu();
+    if (r === 'missing') toast(t('together.menuMissing'));
+    else if (r === 'off') toast(t('together.menuOff'));
   });
 
   const role = (): Role => (!me ? 'none' : me.isLeader ? 'leader' : 'follower');
@@ -305,6 +323,7 @@ export function createTogether(host: TogetherHost): Together {
 
   return {
     chip,
+    menuButton,
     check,
     role,
     following,

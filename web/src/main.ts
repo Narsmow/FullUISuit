@@ -9,6 +9,7 @@ import { errorState, homePage, myServerPage, rowPage, searchPage, skeleton, type
 import { createPlayerAssist } from './playerAssist';
 import { isSyncPlayMessage, nativePlayerPresent } from './nativePlayer';
 import { installSpatial } from './spatial';
+import { nativeDialogOpen } from './syncMenu';
 import { resetStore, setNavigator, setOnMutate, setToast } from './store';
 import { setTrailersEnabled, stopTrailer } from './trailer';
 import { createTogether } from './together';
@@ -63,7 +64,7 @@ function start(): void {
       }, 0);
     },
   });
-  nav.el.querySelector('.fui-nav-right')?.prepend(together.chip);
+  nav.el.querySelector('.fui-nav-right')?.prepend(together.chip, together.menuButton);
 
   let page: Page | null = null;
   let renderedKey: string | null = null;
@@ -441,7 +442,8 @@ function start(): void {
 
   setNavigator((kind, q) => go(kind, q));
   installSpatial(root, {
-    isActive: () => owning && !root.classList.contains('fui-hidden') && !nativePlayerPresent(),
+    // a native dialog (the SyncPlay group menu, a prompt) keeps its own arrows and Back
+    isActive: () => owning && !root.classList.contains('fui-hidden') && !nativePlayerPresent() && !nativeDialogOpen(),
     closeMenus: () => nav.closeMenus(),
     back: () => {
       if (current.kind !== 'home' && owning) {
